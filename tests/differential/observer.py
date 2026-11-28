@@ -47,8 +47,8 @@ Captured streams stop at 20,000 characters each. Memory exhaustion and output
 overflow escape observation helpers and become resource records. Full repr and
 pickle construction run within the runner's memory and wall-time budgets;
 truncating the resulting text alone would not bound their allocations.
-As the interpreter exits, the observer writes its peak resident memory, in
-bytes, to ``PEAK_OUT``; the runner decides the memory budget from it.
+The observer creates ``PEAK_OUT`` before running case code to signal that the
+runner can sample its RSS. At exit it writes its peak resident memory in bytes.
 """
 
 from __future__ import annotations

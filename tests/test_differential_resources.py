@@ -212,7 +212,8 @@ def test_watchdog_failure_reaps_observer(tmp_path: Path, monkeypatch: pytest.Mon
     _rewrite(monkeypatch, "def f(arg):\n    return 2\n")
     monkeypatch.setattr(runner, "_resident_bytes", broken_measurement)
     with pytest.raises(PermissionError, match="RSS measurement denied"):
-        runner.run_case(_case("def f(arg):\n    return 1\n"), runner.DEFAULT, tmp_path)
+        # Keep the original alive after readiness until the watchdog samples it.
+        runner.run_case(_case("import signal\nsignal.pause()\n"), runner.DEFAULT, tmp_path)
     assert len(pids) == 1
     with pytest.raises(ProcessLookupError):
         os.kill(pids[0], 0)

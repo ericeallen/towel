@@ -71,8 +71,8 @@ OBSERVER_SECONDS = 60
 OBSERVER_MEMORY_BYTES = 256 * 1024 * 1024
 """The observer's memory budget: its peak resident memory.
 
-The parent samples resident memory every 10 ms to stop a runaway early, and
-judges the peak the observer reports as it exits, which no sample can miss.
+Once the observer signals readiness, the parent samples resident memory every
+10 ms to stop a runaway early. It also checks the peak the observer reports at exit.
 """
 OBSERVER_ADDRESS_SPACE_BYTES = 4 * OBSERVER_MEMORY_BYTES
 """Linux's safety cap on the observer's address space, for a runaway the sampler misses.
@@ -370,6 +370,10 @@ def _observe_one(root: Path, spec: Path, work: Path, memory_bytes: int) -> Recor
     stdout = work / f"{root.name}.observer.stdout"
     stderr = work / f"{root.name}.observer.stderr"
     with stdout.open("wb") as output, stderr.open("wb") as errors:
+        # The new observer creates this file before it runs any case code.
+        # Until then its PID can still show the parent's address space during exec.
+        peak_report.unlink(missing_ok=True)
+        started = time.monotonic()
         process = subprocess.Popen(
             [sys.executable, "-P", str(OBSERVER), str(root), str(spec), str(out), str(peak_report)],
             cwd=root,
@@ -378,29 +382,31 @@ def _observe_one(root: Path, spec: Path, work: Path, memory_bytes: int) -> Recor
             env=OBSERVER_ENV,
             start_new_session=True,
         )
-        started = time.monotonic()
         deadline = started + OBSERVER_SECONDS
         # A sample taken while memory is released, or after exit (zero), is
         # lower than an earlier one; the record keeps the highest. Every
         # sample is kept for the log of a stop.
         highest = 0
         samples: List[Sample] = []
+        ready = False
         try:
             while not _observer_exited(process.pid):
-                resident = _resident_bytes(process.pid)
-                samples.append((time.monotonic() - started, resident))
-                highest = max(highest, resident)
-                if highest > memory_bytes:
-                    _log_memory_stop(
-                        process,
-                        stderr,
-                        "resident memory",
-                        memory_bytes,
-                        highest,
-                        samples,
-                        alive=True,
-                    )
-                    return _memory_record("resident memory", memory_bytes, highest)
+                ready = ready or peak_report.exists()
+                if ready:
+                    resident = _resident_bytes(process.pid)
+                    samples.append((time.monotonic() - started, resident))
+                    highest = max(highest, resident)
+                    if highest > memory_bytes:
+                        _log_memory_stop(
+                            process,
+                            stderr,
+                            "resident memory",
+                            memory_bytes,
+                            highest,
+                            samples,
+                            alive=True,
+                        )
+                        return _memory_record("resident memory", memory_bytes, highest)
                 if any(
                     path.exists() and path.stat().st_size > OBSERVER_FILE_BYTES
                     for path in (stdout, stderr, out)

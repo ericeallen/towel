@@ -123,7 +123,10 @@ def test_closed_stderr_preserves_the_memory_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observer = tmp_path / "observer.py"
-    observer.write_text("import signal\nsignal.pause()\n")
+    observer.write_text(
+        "import signal, sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[4]).touch()\nsignal.pause()\n"
+    )
     monkeypatch.setattr(runner, "OBSERVER", observer)
     stderr = io.StringIO()
     stderr.close()

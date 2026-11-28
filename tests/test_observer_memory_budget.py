@@ -115,6 +115,28 @@ def test_ci_seeds_are_conclusive_when_the_interpreter_reserves_address_space(
     assert outcome.status in ("unchanged", "equivalent"), outcome.report()
 
 
+def test_parent_rss_before_observer_readiness_does_not_stop_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seed 87's first sample on CI saw the parent's address space during exec."""
+    observer = tmp_path / "stalled_startup.py"
+    observer.write_text("import signal\nsignal.pause()\n")
+    monkeypatch.setattr(runner, "OBSERVER", observer)
+    clock = Mock()
+    deadline = runner.OBSERVER_SECONDS
+    clock.monotonic.side_effect = (0.0, 0.0001, deadline, deadline + 1)
+    monkeypatch.setattr(runner, "time", clock)
+    sample = Mock(return_value=607_846_400)
+    monkeypatch.setattr(runner, "_resident_bytes", sample)
+    # A previous run in the same workspace already reported its peak.
+    (tmp_path / f"{tmp_path.name}.observer.peak").write_text("20000000")
+    record = runner._observe_one(
+        tmp_path, tmp_path / "spec", tmp_path, memory_bytes=runner.OBSERVER_MEMORY_BYTES
+    )
+    assert record == {"observer_timeout": True}
+    sample.assert_not_called()
+
+
 def test_touched_memory_over_budget_is_stopped_by_resident_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
