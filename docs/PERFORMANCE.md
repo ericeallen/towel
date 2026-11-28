@@ -83,14 +83,17 @@ refactorings and finished about 35 minutes sooner than relaxed mode.
 
 ## Earlier measurements
 
-Native timings use macOS; the release-corpus timing below uses a Docker Linux VM.
+In a pre-2.0 native run at `8cb8b8c`, Towel took 35 seconds on its own source
+with type checking and formatting disabled. Native timings use macOS;
+the release-corpus timing below uses a Docker Linux VM.
+
 The Sphinx-only rerun at `29454ab` took 5,660 s (about 94 minutes) and changed
 55 files. It ran alone in a Docker Linux VM with 18 cores and 8 GB of memory,
 using Python 3.12, `TOWEL_WORKERS=1`, `--cross-module`, and default typing
 (mypy and Pyright both strict). These are measured conditions, not minimum
 resource requirements or time guarantees.
 
-The dated investigations and release comparisons behind these figures, up to
-1.949, are in [performance measurements](maintainers/PERFORMANCE_HISTORY.md).
+The [performance measurements through 1.949](maintainers/PERFORMANCE_HISTORY.md#historical-end-to-end-timings)
+record both the run on Towel’s own source and the Sphinx rerun.
 
 [Documentation index](README.md)

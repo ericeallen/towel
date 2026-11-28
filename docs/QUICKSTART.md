@@ -25,8 +25,11 @@ The package is `code-towel` and the command is `towel`; the PyPI project named
 
 ## 1. Make a small project
 
-Start in an empty directory. The project file below keeps Towel’s search
-for formatter and type-checker settings inside the demo.
+Start in an empty directory outside any project. The project file below keeps
+Towel’s search for Black settings inside the demo. An enclosing project’s
+mypy configuration still applies. If mypy is installed and that project enables
+strict checking, the preview warns about the demo’s untyped functions and
+annotates the extracted helper with `Any`.
 
 ```bash
 mkdir demo
