@@ -24,8 +24,8 @@ must not depend on the identity of equal literals from different modules.
 `--strict` removes these relaxed-mode assumptions. A change that breaks a
 program meeting these conditions is a bug.
 
-Each release is held to that promise by these checks, all of which must pass
-before it is published:
+Each release is checked against that promise. Its release notes record the
+results and any exceptions.
 
 | Check | What it does |
 | --- | --- |
@@ -33,16 +33,21 @@ before it is published:
 | Hostile cases | 406 small programs written to trip a refactoring tool up (328 single files and 78 projects): side-effect order, closures, `try` and `finally`, generators, class privacy, imports. Each runs before and after Towel, and its output must not change, except where a case records a difference that reflection or a relaxed-mode assumption permits. |
 | Expected outputs | 28 example modules, and cross-module example projects, whose refactored output is compared with a reviewed copy, in relaxed and strict mode. |
 | Fuzzing | Two families of 2,000 generated programs each, from new random seeds every release, run before and after refactoring. |
-| Real projects | 141 published open-source projects, from Click and Rich to Sphinx. Towel runs on each, and the project's own test suite must give the same results afterwards. Towel need not change every project: five are reviewed cases where it must refuse for a recorded reason. A test result that relaxed mode changes passes only when a review traces it to a named assumption and the project's tests still pass in strict mode. |
+| Real projects | The corpus covers 141 projects, from Click and Rich to Sphinx. A run compares each changed project's tests before and after extraction. The release record distinguishes passing and unchanged projects, reviewed refusals, known limitations and any release-specific exceptions. |
 | Itself | Towel refactors its own source, and its own tests then pass. |
 | The installed package | The built wheel and sdist are installed into clean environments, with and without the optional tools, and exercised there. |
 
 Every defect found, by these checks or by a person, becomes a test that
 fails before the fix, so that it cannot return.
 
-Each release's results, with the exact versions, counts and conditions, are
-in its [release notes](https://github.com/ericeallen/towel/releases) and the
-[production readiness report](maintainers/PRODUCTION_READINESS.md). The
+For example, in 2.0 four relaxed-mode projects and one strict-mode project
+hit a known limitation involving caller frames. In jsonschema, moving a
+warning into a helper changed which caller its `stacklevel` identified.
+Two deprecation tests failed even in strict mode. The relaxed rsa run had
+a separate exception because the same test also failed on unmodified code.
+The [2.0 release record](https://github.com/ericeallen/towel/releases/tag/v2.0)
+and [2.0.1 release record](https://github.com/ericeallen/towel/releases/tag/v2.0.1)
+give the counts and exceptions for each campaign. The
 [release procedure](maintainers/RELEASING.md) gives every step. To see what
 Towel did on code like yours, see the [gallery](GALLERY.md), and run your own
 tests on the result: they know your program better than any of these checks.

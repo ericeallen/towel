@@ -101,7 +101,9 @@ CLI's `--max-refactorings`) stopped the run; 0, the default, means no cap.
 In relaxed mode, the default, a file that does not parse on the Python Towel
 runs on is skipped with a warning. In strict mode the run raises
 `UnparsedProgramError` (a `ValueError`) before anything is written, naming each
-such file and the `--exclude` that would leave it out. Applying a proposal
+such file and the `--exclude` that would leave it out. Catch `ValueError`
+around the call, or import `UnparsedProgramError` from
+`towel.unification.exceptions` to catch just this refusal. Applying a proposal
 whose files changed since it was computed raises `StaleSource`.
 
 ## Command-Line Usage

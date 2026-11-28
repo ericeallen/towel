@@ -1,7 +1,7 @@
 # Glossary
 
 ```python
-return __extracted_func_0(amount, 0.10)  # a call to a helper, with one argument
+return __extracted_func_0(amount, 0.10)  # a helper call with two arguments
 ```
 
 The words Towel's pages and messages use, each in plain terms. Terms are grouped

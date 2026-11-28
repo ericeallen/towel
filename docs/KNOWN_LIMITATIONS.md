@@ -64,11 +64,11 @@ Input files were not changed.
 
 After this change `caller` would name `record_login` or `record_logout`, not
 the function that called them: `inspect.stack()` now sees one more frame.
-Mark each function whose frame or source matters by ending its `def` line with
-`# towel: no-extract`:
+Mark each function whose frame or source matters with `# towel: no-extract`
+after the signature’s colon. You can add a reason after a space.
 
 ```python
-def record_login(user, log):  # towel: no-extract
+def record_login(user, log):  # towel: no-extract reads the caller's frame
 ```
 
 Towel then leaves that function's definition and body exactly as they are.
@@ -141,6 +141,14 @@ supported or validated release platform.
 Memory, not cores, limits the largest projects; set `TOWEL_WORKERS=1` on a
 small machine. [Requirements](REQUIREMENTS.md) and [performance](PERFORMANCE.md)
 give figures.
+
+## Time limits and interrupts
+
+If a time limit expires inside a weak-reference callback, Towel stops at
+its next deadline check. If a terminal stops reading Towel’s output, a
+time limit or Ctrl-C can wait until the terminal resumes reading. Resume
+the terminal to let Towel finish exiting. Both behaviors are recorded in
+the [2.0 release notes](https://github.com/ericeallen/towel/releases/tag/v2.0).
 
 ## The full specification
 

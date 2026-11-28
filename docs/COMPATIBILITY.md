@@ -180,6 +180,10 @@ The supported surface consists of:
   `RecoveryRequired` when interrupted publication needs recovery. Filesystem
   operations can also raise ordinary `OSError` subclasses.
 
+When strict mode refuses unparseable source, catch `ValueError` around the
+analysis or refactoring call. The specific exception, `UnparsedProgramError`,
+is defined in `towel.unification.exceptions`.
+
 The facade re-exports the existing implementations, preserving type and exception
 identity. Imports from internal modules may continue to work, but are not an
 additional promise that their other names remain stable. Advanced checker,
@@ -189,7 +193,9 @@ period as supported CLI flags.
 
 ## Upgrades and support
 
-Versions use PEP 440 ordering, not a strict Semantic Versioning promise. Read
+Towel is beta. The supported commands and Python API are described above.
+A correctness fix can change which extractions Towel accepts and the code
+it generates. Versions use PEP 440 ordering, not a strict Semantic Versioning promise. Read
 the [changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md), upgrade in a branch, and run your project's
 tests against the generated result. Pin Towel and optional tool versions in CI;
 update those pins deliberately.

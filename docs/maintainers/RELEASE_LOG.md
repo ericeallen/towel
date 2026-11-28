@@ -14,6 +14,7 @@ the entries below do not transfer approval to a later source or version.
 
 **Contents — release checkpoints**
 
+- [2.0 published release](#2026-11-25-20-published-release)
 - [2.0 preparation](#2026-11-18-20-preparation)
 - [1.949 completed publication](#2026-11-10-1949-published-release)
 - [1.949 preparation](#2026-11-08-1949-preparation)
@@ -39,6 +40,27 @@ the entries below do not transfer approval to a later source or version.
 - [September 17, 2026](#2026-09-17) · [September 15, 2026](#2026-09-15)
 - [November 2025 entries](#2025-11-25)
 - [Measurement environment](#measurement-environment)
+
+## 2026-11-25: 2.0 published release
+
+Towel 2.0 shipped from `9e299eca`. The maintainer approved two exceptions
+for this release. Future releases still require a full campaign.
+
+1. **Observer memory.** Campaign 6 ran on `426efe56`. Its differential test
+   harness used an address-space limit that the original programs could exceed
+   on Linux with Python 3.15. The release commit changed only tests to measure
+   resident memory. Towel’s source and the rebuilt wheel were byte-identical to
+   the campaign versions. The campaign results carried over after the archives
+   were checked, both fuzz families and the affected tests were rerun, and
+   [CI passed on the release commit](https://github.com/ericeallen/towel/actions/runs/45521118446).
+2. **rsa randomness.** In the relaxed corpus, `test_sign_different_key`
+   generated a fresh 512-bit key. Its full retest failed on the unmodified
+   tree and passed after refactoring. Strict mode left rsa unchanged. The
+   maintainer accepted the recorded upstream failure for 2.0 without a third
+   corpus run or a manifest change.
+
+The [2.0 release notes](https://github.com/ericeallen/towel/releases/tag/v2.0)
+record the archive hashes and corpus results in both modes.
 
 ## 2026-11-18: 2.0 preparation
 

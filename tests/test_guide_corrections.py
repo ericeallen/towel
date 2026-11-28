@@ -24,8 +24,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import shlex
 import tomllib
 
+from packaging.requirements import Requirement
+from packaging.version import Version
 import pytest
 
 from tests.test_cli_integration import HELPER, LITERAL_DUPLICATES as DUPLICATES, invoke
@@ -395,7 +398,7 @@ def test_install_instructions_do_not_depend_on_a_system_pip() -> None:
     commands = [line for block in _command_blocks(install) for line in block]
     assert commands[0] == "uv tool install code-towel"
     assert "# or: pipx install code-towel" in install
-    assert 'python3 -m venv .venv && .venv/bin/pip install "code-towel>=1.414"' in commands
+    assert 'python3 -m venv .venv && .venv/bin/pip install "code-towel>=2.0.1"' in commands
     assert "belongs to an unrelated project" in _compact(install)
     for page in (readme, _guide("QUICKSTART.md")):
         assert _bare_pip_installs(page) == []
@@ -422,6 +425,7 @@ def test_pip_recipes_cannot_fall_back_to_a_withdrawn_release() -> None:
     3.9.6 of macOS's developer tools therefore answers `pip install code-towel` by
     installing 1.0.4, whose `towel --version` prints 1.0.2. With a lower bound of
     1.414, the first release that is not yanked, the same pip exits 1.
+    The guide asks for 2.0.1 because its examples rely on fixes in that release.
     """
     history = _compact(_guide("maintainers/RELEASING.md"))
     assert "versions `1.0.0` through `1.0.4`; all of their wheel and source artifacts are" in (
@@ -437,4 +441,10 @@ def test_pip_recipes_cannot_fall_back_to_a_withdrawn_release() -> None:
         ]
         assert installs, "Expected a pip-based recipe to check"
         for line in installs:
-            assert ">=1.414" in line, line
+            (argument,) = (word for word in shlex.split(line) if word.startswith("code-towel"))
+            requirement = Requirement(argument)
+            assert requirement.name == "code-towel", line
+            assert any(
+                bound.operator in {">=", ">"} and Version(bound.version) >= Version("1.414")
+                for bound in requirement.specifier
+            ), line

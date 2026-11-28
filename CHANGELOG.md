@@ -137,7 +137,9 @@ is now a site, and shows every command's output.
   declines, these coverage details appear only with `--explain`, which names
   each file and what to do about it. JSON always has the full
   `analysed.not_examined` list (`path`, `module_statements`,
-  `early_return_guards`), and such a run's `outcome` is `not_fully_examined`.
+  `early_return_guards` and, when the per-function block limit is reached,
+  `limited_functions`). An empty search that omitted code reports
+  `not_fully_examined`.
   Exit statuses are unchanged.
 - A relaxed run first notes code that may depend on when objects are freed
   (`__del__`, weak-reference callbacks and the like), naming each place.

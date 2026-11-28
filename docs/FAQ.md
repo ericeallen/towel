@@ -37,6 +37,8 @@ names the file ([recovery](CLI_GUIDE.md#recovery-and-interrupted-writes)).
 
 A run that extracts nothing says why, in a sentence per reason. After a run that
 extracted something, add `--explain` to see the similar code it declined.
+If a preview would change the file, those refusal locations refer to the
+staged code at the pass that declined the match.
 [Why something was left alone](WHY_LEFT_ALONE.md) explains each reason and what
 you can do. The most common is that a helper would not be smaller than the
 copies it replaces.
@@ -93,9 +95,12 @@ yourself or ask an AI assistant to propose them.
 
 ## Why is my run slow?
 
-Type checking each change is most of the time on a typed project, where
-`--no-types` is several times faster. `--time-limit` bounds any run; a single module takes
-seconds. [Performance](PERFORMANCE.md) has typical times.
+Towel analyzes changed files again after each extraction. A relaxed run can
+find hundreds of changes, and a typed run also checks each one. On NetworkX,
+Towel 2.0 applied 793 changes in relaxed mode in 1h 41m 37s with types and
+42m 19s with `--no-types`. On other projects, turning off types can change
+the result. To review a first batch, target one package or pass
+`--max-refactorings 10`. [Performance](PERFORMANCE.md) compares both modes.
 
 ## Can I keep only some of the changes?
 

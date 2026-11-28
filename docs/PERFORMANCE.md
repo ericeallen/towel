@@ -1,9 +1,8 @@
 # Performance
 
-A module takes seconds. A 30,000-line package takes tens of seconds without
-type checking and a few minutes with it. A 150,000-line project with strict
-mypy and Pyright can take an hour or more: checking each change is most of
-the time.
+With default settings, Towel 2.0 took 3.5 seconds on Python’s `difflib.py`,
+5 minutes 43 seconds on its own source, and 1 hour 41 minutes on NetworkX.
+The number of changes matters as well as the size of the input.
 
 On this page:
 
@@ -15,25 +14,37 @@ On this page:
 
 ## How long it takes
 
-| Project | Size | Time |
-| --- | --- | --- |
-| One module | 2,000 lines | seconds |
-| boltons, Click | 24,000 to 29,000 lines | tens of seconds |
-| Towel's own source | 46,000 lines | 35 s without types and formatting; 2 min 20 s with mypy |
-| pygments | 137,000 lines | about two minutes |
-| networkx, Sphinx | 150,000 to 200,000 lines | several minutes to over an hour |
+Each cell gives wall time for one complete `towel dry` run with the published
+2.0 wheel. Relaxed mode with types is the default.
 
-These were measured with releases before 2.0, on one core unless noted, on an
-Apple M5 Max (18 cores, 128 GiB). Native timings use macOS; the release-corpus
-timing below uses a Docker Linux VM. Other machines will differ; relaxed mode,
-2.0's default, extracts more, and in a typed project each extraction is
-checked.
+| Target | Python lines | Relaxed, types | Relaxed, `--no-types` | Strict, types | Strict, `--no-types` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `difflib.py` | 2,056 | 3.5 s | 1.5 s | 3.3 s | 1.4 s |
+| boltons | 17,391 | 35.9 s | 13.2 s | 25.6 s | 10.4 s |
+| Click | 12,727 | 29.3 s | 17.1 s | 24.8 s | 12.0 s |
+| Towel 2.0 (`src/towel`) | 81,938 | 5m 43s | 3m 07s | 3m 19s | 1m 40s |
+| Pygments | 128,213 | 2m 42s | 1m 03s | 1m 15s | 39.6 s |
+| NetworkX | 197,750 | 1h 41m 37s | 42m 19s | 1h 07m 05s | 30m 56s |
+| Sphinx | 87,712 | 18m 29s | 1m 32s | 12m 01s | 1m 05s |
+
+The 28 runs used a shared Apple M5 Max (18 cores, 128 GiB) with macOS 26.5.1
+and CPython 3.13.7. They ran one at a time. Each wrote to a fresh directory or
+file, with formatting enabled, automatic worker selection and cross-module
+extraction off. Size counts physical lines in the target’s Python files.
+The five upstream projects used their v2.0 release-manifest revisions.
+NetworkX includes its in-package tests. Pygments used the manifest’s
+`--exclude examplefiles` to skip deliberately invalid fixtures.
+
+On NetworkX both relaxed runs applied 793 refactorings across 266 files.
+The typed run also started under heavier host load, so the difference in
+wall time includes more than the cost of checking. On Sphinx, the typed
+runs applied 42 refactorings in relaxed mode and 27 in strict mode. Both
+untyped runs applied zero. Ruff rejected helpers missing return annotations.
 
 ## Keeping a run short
 
-- **`--no-types`** skips type checking, which is several times faster on a typed
-  project and saves little on an untyped one. Use it where the project is not
-  type-checked anyway.
+- **`--no-types`** skips type checking. Use it where the project does not
+  require verified types. It can change which helpers Towel accepts.
 - **`--time-limit SECONDS`** gives up after that long, writes nothing and exits
   124. Writing, once started, always finishes.
 - **`--max-refactorings N`** stops after `N` changes; review, commit and run again.
@@ -47,13 +58,12 @@ previewing first.
 
 ## Memory
 
-One analysis process holds the parsed project: tens of megabytes for a module,
-about 250 MB for a 140,000-line project. Towel forks workers for a large
-project, at most eight and no more than the cores and memory allow, and each
-worker adds its own copy: a 200,000-line project peaked near 7.4 GB across 20
-processes on an 18-core machine before 2.0 capped the workers. On a small
-machine, or when running several projects at once, use `--jobs 1` or
-`TOWEL_WORKERS=1`, which keeps the single-process figure.
+The largest memory sample in these runs was 15.8 GiB for NetworkX in strict
+mode without types. The main process alone peaked at 2.1 GiB. The measurement
+summed resident memory across the process tree every 250 ms, so it counts
+shared pages more than once and can miss short peaks. Towel forks up to eight
+analysis workers by default. On a smaller machine, use `--jobs 1` or
+`TOWEL_WORKERS=1` to reduce memory use.
 
 ## Why some projects take longer
 
@@ -65,19 +75,15 @@ Within a single function, Towel retains up to 1,024 blocks that could
 match another block of the function. This bounds the work on
 long runs of similar statements. Use `--explain` to locate a limited search.
 
-After each change, Towel analyses the changed files again, because one
-extraction can expose another; a project with hundreds of extractions repeats
-that hundreds of times, and in a typed project checks each one.
-
-Relaxed mode, the default, finds more to extract than strict mode, and so
-repeats that analysis more often. On a large, repetitive project the difference
-is large: on networkx, strict mode applied 67 refactorings in about 13 CPU
-minutes, while relaxed mode had applied 175 after 25 and was still going. To
-keep such a run short, use `--max-refactorings N` and run again after review,
-point Towel at one package, or use `--strict`.
+After each change, Towel analyzes the changed files again because one
+extraction can expose another. In a typed project it also checks the change.
+Relaxed mode often finds more to extract and repeats this work more often.
+For example, on NetworkX with types enabled, strict mode accepted 537
+refactorings and finished about 35 minutes sooner than relaxed mode.
 
 ## Earlier measurements
 
+Native timings use macOS; the release-corpus timing below uses a Docker Linux VM.
 The Sphinx-only rerun at `29454ab` took 5,660 s (about 94 minutes) and changed
 55 files. It ran alone in a Docker Linux VM with 18 cores and 8 GB of memory,
 using Python 3.12, `TOWEL_WORKERS=1`, `--cross-module`, and default typing

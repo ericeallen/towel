@@ -3,9 +3,11 @@
 A useful report fits on one screen:
 
 ```text
-towel 2.0, Python 3.13.7, macOS 15
+towel 2.0.1, Python 3.13.7, macOS
 Command: towel preview src/ --explain
-Printed: src/a.py:3-9 and src/b.py:4-10: <the reason Towel gave>
+Printed (excerpt):
+  2  The block holds yield or yield from: as a helper of its own it would be a separate generator, and Towel does not share code that yields. [generator_block]
+    a.py:2-5: similar to a.py:9-12
 Expected: one helper shared by both functions
 ```
 

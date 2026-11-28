@@ -98,8 +98,14 @@ directories. If Git cannot report its ignore rules, Towel warns and includes the
 files Git might ignore.
 
 Towel reads the whole project around the target, so it knows who imports and
-calls what, but changes only the target. A file that does not parse on the
-Python running Towel is skipped with a warning; with `--strict` the run stops
+calls what, but changes only the target. It looks for the nearest
+`pyproject.toml`, `setup.cfg` or packaging `setup.py`. A Git or Mercurial
+root stops that upward search. If there is no packaging marker, Towel starts
+at the target directory (or a file’s parent) and walks up through classic
+packages containing `__init__.py`, within the repository.
+
+A file that does not parse on the Python running Towel is skipped with a
+warning; with `--strict` the run stops
 instead and names the `--exclude` that would leave it out. A file that cannot be
 decoded as text is skipped with a warning in both modes. A target that does not
 end in `.py` is read as Python, with a warning.
@@ -152,6 +158,9 @@ compared in one analysis. Set it to 0 to remove the overall budget. The
 search inside each function considers up to 1,024 eligible blocks even then.
 For memory, use fewer
 workers: `--jobs 1` or `TOWEL_WORKERS=1`.
+
+A weak-reference callback or a terminal that has stopped reading output can
+delay exit. See [time limits and interrupts](KNOWN_LIMITATIONS.md#time-limits-and-interrupts).
 
 A helper must be smaller than the copies it replaces, counting the helper and
 every call, so raising `--max-parameters` or lowering `--min-lines` does not
