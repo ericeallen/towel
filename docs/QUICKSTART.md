@@ -17,7 +17,7 @@ follow this page:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install "code-towel>=1.414"
+pip install "code-towel>=2.0.1"
 ```
 
 The package is `code-towel` and the command is `towel`; the PyPI project named
@@ -25,7 +25,8 @@ The package is `code-towel` and the command is `towel`; the PyPI project named
 
 ## 1. Make a small project
 
-In an empty directory:
+Start in an empty directory. The project file below keeps Towel’s search
+for formatter and type-checker settings inside the demo.
 
 ```bash
 mkdir demo
@@ -255,7 +256,9 @@ Add `--preview` to see a rename's diff before applying it. Without
 `--rename-file`, `rename-helpers` prints a prompt you can give an AI assistant,
 which answers with a mapping like this one; Towel itself calls no AI service.
 On a terminal it waits for the answer. Press Ctrl-C to cancel. With redirected
-input it prints the prompt and exits. The [naming guide](NAMING.md) has the details.
+input it prints the prompt and exits. For example, before applying the rename,
+`towel rename-helpers cleaned < /dev/null > prompt.txt` saves the prompt.
+Use `--rename-file renames.json` to apply the saved answer.
 
 ## 5. Keep the result
 

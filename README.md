@@ -52,7 +52,7 @@ What differed between the copies became the helper's arguments. `towel dry`
 then makes the change: despite its name, it writes, and asks first (the name
 is for "don't repeat yourself"). `towel rename-helpers` gives the helper and
 its parameters real names; then run your tests and keep the change. The
-[quick start](https://github.com/ericeallen/towel/blob/v2.0.1/docs/QUICKSTART.md)
+[quick start](https://ericeallen.github.io/towel/QUICKSTART/)
 does all of that in ten minutes.
 
 ## Get started
@@ -72,6 +72,12 @@ Giving the input path again as the output, as here, refactors the project in
 place. To keep the original, give `dry` a new directory instead:
 `towel dry src/ cleaned/`. A separate output path must not already exist or
 overlap the input.
+
+For naming, start in the directory `dry` wrote. After the in-place command
+above, `src/` holds the call-site records. If a rename also needs to edit a
+caller outside `src/`, Towel identifies it. The
+[naming guide](https://ericeallen.github.io/towel/NAMING/#where-to-run-it)
+shows how to apply the mapping from the project root.
 
 ## What Towel will not do
 
@@ -101,7 +107,7 @@ against `src/` does not require marking your application code. Use
 `--exclude tests` to skip that directory, or put `# towel: no-extract` on
 the `def` line of a test function whose assertions need rewriting.
 
-[Relaxed and strict](https://github.com/ericeallen/towel/blob/v2.0.1/docs/RELAXED_AND_STRICT.md)
+[Relaxed and strict](https://ericeallen.github.io/towel/RELAXED_AND_STRICT/)
 explains each assumption and when to use `--strict`.
 
 ## Install
@@ -112,7 +118,7 @@ before 2.0 have no relaxed mode (they behave as `--strict` does), no
 `--check` and no `[tool.towel]`. The
 [GitHub releases page](https://github.com/ericeallen/towel/releases) lists every
 published version with its release notes, and the
-[compatibility policy](https://github.com/ericeallen/towel/blob/v2.0.1/docs/COMPATIBILITY.md#upgrades-and-support)
+[compatibility policy](https://ericeallen.github.io/towel/COMPATIBILITY/#upgrades-and-support)
 says what beta means for upgrades.
 
 The PyPI package is **[`code-towel`](https://pypi.org/project/code-towel/)**;
@@ -139,14 +145,14 @@ make a virtual environment with a Python in that range and install into it:
 
 ```bash
 python3 --version              # must be in that range
-python3 -m venv .venv && .venv/bin/pip install "code-towel>=1.414"
+python3 -m venv .venv && .venv/bin/pip install "code-towel>=2.0.1"
 .venv/bin/towel --version
 ```
 
 A bare `pip install code-towel` often fails on a system Python: Homebrew's and
-Debian's Pythons refuse to install outside an environment. The `>=1.414` keeps
-an old pip, such as the one with macOS's Python 3.9, from installing a
-withdrawn 1.0 release instead.
+Debian's Pythons refuse to install outside an environment. The version bound
+selects a release with the naming and preview behavior described here and
+keeps older pip versions from falling back to a withdrawn release.
 
 Towel itself needs only the standard library. To have it format the code it
 inserts and type-check the helpers it writes, install the optional tools into
@@ -154,13 +160,13 @@ the same environment:
 
 ```bash
 uv tool install "code-towel[format,types]"     # or: pipx install "code-towel[format,types]"
-.venv/bin/pip install "code-towel[format,types]>=1.414"
+.venv/bin/pip install "code-towel[format,types]>=2.0.1"
 ```
 
 A type checker needs your project's dependencies, which an environment of
 Towel's own does not have; for a typed project, run Towel in the project's
 environment
-([typed projects](https://github.com/ericeallen/towel/blob/v2.0.1/docs/TYPING.md)).
+([typed projects](https://ericeallen.github.io/towel/TYPING/)).
 
 `--no-format` and `--no-types` turn either off for one run. Upgrade with
 `uv tool upgrade code-towel`, `pipx upgrade code-towel` or
@@ -169,13 +175,13 @@ it: `uvx --from code-towel towel --help`.
 
 ## Learn more
 
-- [Quick start](https://github.com/ericeallen/towel/blob/v2.0.1/docs/QUICKSTART.md): a first refactoring, named, tested and kept.
-- [Reading Towel's output](https://github.com/ericeallen/towel/blob/v2.0.1/docs/GENERATED_CODE.md): helpers, parameters and the occasional `lambda`.
-- [Why something was left alone](https://github.com/ericeallen/towel/blob/v2.0.1/docs/WHY_LEFT_ALONE.md): every reason Towel gives, and what to do.
-- [Using Towel on a project](https://github.com/ericeallen/towel/blob/v2.0.1/docs/USING_TOWEL.md): branches, scope, long runs and reviewing a large change.
-- [Recipes](https://github.com/ericeallen/towel/blob/v2.0.1/docs/RECIPES.md): CI, pre-commit and `[tool.towel]` settings.
-- [Naming helpers](https://github.com/ericeallen/towel/blob/v2.0.1/docs/NAMING.md) and the [command reference](https://github.com/ericeallen/towel/blob/v2.0.1/docs/CLI_GUIDE.md).
-- [All documentation](https://github.com/ericeallen/towel/blob/v2.0.1/docs/README.md), also on [the documentation site](https://ericeallen.github.io/towel/).
+- [Quick start](https://ericeallen.github.io/towel/QUICKSTART/): a first refactoring, named, tested and kept.
+- [Reading Towel's output](https://ericeallen.github.io/towel/GENERATED_CODE/): helpers, parameters and the occasional `lambda`.
+- [Why something was left alone](https://ericeallen.github.io/towel/WHY_LEFT_ALONE/): every reason Towel gives, and what to do.
+- [Using Towel on a project](https://ericeallen.github.io/towel/USING_TOWEL/): branches, scope, long runs and reviewing a large change.
+- [Recipes](https://ericeallen.github.io/towel/RECIPES/): CI, pre-commit and `[tool.towel]` settings.
+- [Naming helpers](https://ericeallen.github.io/towel/NAMING/) and the [command reference](https://ericeallen.github.io/towel/CLI_GUIDE/).
+- [Documentation index](https://ericeallen.github.io/towel/).
 
 ## Requirements
 
@@ -186,8 +192,8 @@ Windows is not a supported or validated release platform.
 
 One core is enough, and `TOWEL_WORKERS=1` limits analysis to one worker. A
 module takes seconds; a large project with type checking can take an hour.
-[Requirements and performance](https://github.com/ericeallen/towel/blob/v2.0.1/docs/REQUIREMENTS.md)
-has the figures.
+[Performance](https://ericeallen.github.io/towel/PERFORMANCE/) gives measured times
+for both modes, with and without type checking.
 
 ## Contributing and security
 

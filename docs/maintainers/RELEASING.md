@@ -538,8 +538,11 @@ interpreter/tool versions, exit statuses, and retained evidence paths.
 This table describes the current workflow configuration, not a completed run
 or a promise that the next candidate passes. Historical release results keep
 their original platforms and interpreter versions in the readiness report.
-CI runs for pull requests and pushes to `main` or `release/**`. Preparing a
-release branch permits exact-commit push CI without changing `main`. Verify
+CI runs for pull requests and pushes to `main` or `release/**`. Push the
+release branch for CI before freezing the candidate so Linux failures can
+be fixed before the full campaign starts. When checking locally on macOS,
+also run `uv run --frozen mypy --platform linux` to check Linux-only branches.
+After any fix, rerun CI on the revised release branch. Verify
 that the completed CI run's `headSha` is the frozen release commit; a green
 run on an ancestor or a different pull-request merge is insufficient.
 

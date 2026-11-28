@@ -181,13 +181,24 @@ override it by accident.
 
 ## Where to run it
 
-Give the project's root, the directory with `pyproject.toml`, `setup.cfg` or
-`setup.py`, or a package, so that Towel sees every file that calls the helpers.
-Use `--file` and `--function` to rename only some helpers; Towel still checks
-the rest of the project for callers. If the directory has no such marker, add
-`--complete-scope` to declare that it holds every caller. A rename that would
-need to change a file outside the target is refused. `--list` renames nothing, so
-it needs no project root and works on any directory.
+Start with the directory `dry` wrote. After `towel dry src/ src/`, use
+`towel rename-helpers src/ --list --json` to see the helpers and their
+before-and-after call sites. A directory run stores those records in
+`.towel-helpers.json` at the top of its output. After a single-file run,
+give the containing directory and select the file. For example, after
+`towel dry charges.py charges.py`, use
+`towel rename-helpers . --file charges.py --list --json`. It reads
+`charges.py.towel-helpers.json` beside the file.
+
+Use the same directory to apply the names. If a caller outside it also
+needs an edit, Towel refuses the batch and names the caller. Rerun from the
+project root so the rename includes that caller. Get the keys again with
+`--list --json`, since their paths are relative to the new target. From the
+root, the inventory can still show helpers in `src/`, but it does not read
+`src/.towel-helpers.json`. Use `--file` or `--function` to select the
+definitions to rename. If Towel cannot establish the project scope, use
+`--complete-scope` only if the target contains every caller. Listing helpers
+requires no such declaration.
 
 If you copied only one package out of a larger project, its imports may not
 resolve in the copy. Put the reviewed files back in a checkout of the whole
@@ -206,16 +217,8 @@ failure: the exit status is 1, and the error goes to stderr with nothing on
 stdout. Applying a mapping a second time is safe: each name is reported as
 `(already applied)`, nothing changes, and the exit status is 0.
 
-`.towel-helpers.json`, which `dry` writes into its output directory, gives the
-inventory each call's code before and after the change. After `dry` writes a
-single file, the same data is beside it as `OUTPUT.towel-helpers.json`.
-For example, after `towel dry charges.py charges.py`, run
-`towel rename-helpers . --file charges.py --list --json`. The inventory reads
-each selected file’s own record when one exists.
-For a directory run, `rename-helpers` reads `.towel-helpers.json` only from the directory you give it, so give the directory `dry` wrote:
-after `towel dry src/pkg src/pkg`, that is `src/pkg`, not the project root.
-Delete the file once the helpers are named; without it, renaming still works,
-but the inventory shows no call-site changes. `--format` formats the files a
+Once the helpers are named, you can delete the call-site records. Renaming
+still works without them. `--format` formats the files a
 rename changes with the project's Ruff or Black, and exits 2 if that formatter is
 not installed where Towel runs (the `format` extra installs both). Without
 `--format`, Towel says which formatter command would restore the project's layout.

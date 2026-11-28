@@ -196,10 +196,12 @@ To keep these choices, put them in `pyproject.toml`
 A large project with type checking can take an hour. To keep a run in hand:
 
 - `--time-limit 600` gives up after ten minutes, writes nothing and exits 124.
-- `--max-refactorings 20` stops after twenty changes, so you can review a
-  manageable diff, commit it and run again.
-- `--no-types` skips type checking, which is most of the time. Use it on a
-  project that is not type-checked anyway.
+- `--max-refactorings 20` stops after twenty accepted refactorings, so you can
+  review the diff, commit it and run again. A refactoring that changes two
+  modules counts once toward the limit.
+- `--no-types` skips type checking. On a typed project this can change both
+  the run time and which helpers Towel accepts. [Performance](PERFORMANCE.md)
+  gives measured examples.
 - `--jobs 2` or `TOWEL_WORKERS=2` uses fewer processes, and less memory.
 
 If a run is stopped while it writes (Ctrl-C, a crash, a full disk), some files

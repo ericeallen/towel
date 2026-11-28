@@ -47,8 +47,10 @@ These report duplicated code and change nothing.
   [supported languages](https://pmd.github.io/pmd/tag_CpdCapableLanguage.html)).
 
 **What they are good at:** they cover a whole codebase (jscpd and CPD across
-many languages at once) and suit a CI gate that keeps duplication from growing. If you want a number, a report or a failing build, use one of
-them; Towel can sit beside them to remove what they find in Python.
+many languages at once) and can enforce a limit on measured duplication.
+To fail a build when Towel can extract repeated Python code, use
+`towel preview . --check` (exit 3 when a change is available) or the
+[`towel-check` pre-commit hook](RECIPES.md).
 
 ## An IDE's extract-method refactoring
 

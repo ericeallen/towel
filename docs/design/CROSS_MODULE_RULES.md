@@ -5,8 +5,7 @@
 Which imports Towel writes between modules with `--cross-module`, and every
 reason it declines one. The user guide is
 [sharing across modules](../CROSS_MODULE.md); this page is for contributors
-and for anyone resolving an unusual refusal; the remedies for each refusal are in
-the user guide's [resolving import refusals](../CROSS_MODULE.md#resolving-import-refusals).
+and for anyone resolving an unusual refusal.
 
 On this page:
 
@@ -16,6 +15,7 @@ On this page:
 - [What the preflight reports](#what-the-preflight-reports)
 - [Missing and optional modules](#missing-and-optional-modules)
 - [Annotation-only imports](#annotation-only-imports)
+- [Import refusals and their remedies](#import-refusals-and-their-remedies)
 
 ## How a cross-module import is spelled
 
