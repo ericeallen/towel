@@ -23,6 +23,7 @@ Python stack; the verdict stays what it was.
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import re
@@ -30,7 +31,7 @@ import sys
 
 import pytest
 
-from tests.differential import runner
+from tests.differential import memory_stop_log, runner
 from tests.differential.cases import Calls, Case
 from tests.differential.memory_stop_log import largest_mappings, render_samples
 
@@ -116,3 +117,52 @@ def test_a_stopped_observer_is_described_and_the_verdict_is_unchanged(
         assert "--- /proc/" in log and "smaps_rollup ---" in log
         assert "Anonymous:" in log  # the page-table walk
         assert "--- mappings with the most resident memory" in log
+
+
+def test_closed_stderr_preserves_the_memory_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observer = tmp_path / "observer.py"
+    observer.write_text("import signal\nsignal.pause()\n")
+    monkeypatch.setattr(runner, "OBSERVER", observer)
+    stderr = io.StringIO()
+    stderr.close()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(runner, "_resident_bytes", lambda pid: 2)
+    record = runner._observe_one(tmp_path, tmp_path / "spec", tmp_path, memory_bytes=1)
+    assert record == {
+        "observer_resource": "memory",
+        "observer_memory": {
+            "stopped_by": "resident memory",
+            "budget_bytes": 1,
+            "resident_bytes": 2,
+        },
+    }
+
+
+def test_proc_summaries_are_captured_before_other_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    status = tmp_path / "status"
+    rollup = tmp_path / "smaps_rollup"
+    status.write_text("VmRSS: 300000 kB")
+    rollup.write_text("Rss: 300001 kB")
+    (tmp_path / "smaps").write_text(_SMAPS)
+    (tmp_path / "cmdline").write_bytes(b"python\0observer.py\0" + b"x" * 2000 + b"END")
+
+    def after_exit(pid: int) -> int:
+        status.write_text("State: Z")
+        rollup.write_text("")
+        return 0
+
+    def parse_after_exit(smaps: str) -> list[tuple[int, str]]:
+        after_exit(1)
+        return largest_mappings(smaps)
+
+    monkeypatch.setattr(memory_stop_log, "Path", lambda path: tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(memory_stop_log, "resident_bytes", after_exit)
+    monkeypatch.setattr(memory_stop_log, "largest_mappings", parse_after_exit)
+    log = memory_stop_log.describe_stop(1, "resident memory", 1, 2, [], alive=True)
+    assert "VmRSS: 300000 kB" in log and "Rss: 300001 kB" in log
+    assert "--- cmdline: python observer.py " in log and "END" not in log

@@ -24,6 +24,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -217,7 +218,24 @@ def test_watchdog_failure_reaps_observer(tmp_path: Path, monkeypatch: pytest.Mon
         os.kill(pids[0], 0)
 
 
-def test_reaping_an_observer_that_exited_after_its_last_sample() -> None:
+def test_group_cleanup_still_owns_the_pid_after_a_normal_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cleanup = runner._kill_observer
+
+    def check_owner(process: subprocess.Popen[bytes]) -> None:
+        assert process.returncode is None, "observer already reaped before group cleanup"
+        cleanup(process)
+
+    monkeypatch.setattr(runner, "_kill_observer", check_owner)
+    _rewrite(monkeypatch, "def f(arg):\n    return 2\n")
+    outcome = runner.run_case(_case("def f(arg):\n    return 1\n"), runner.DEFAULT, tmp_path)
+    assert outcome.status == "different"
+
+
+def test_reaping_an_observer_that_exited_after_its_last_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An observer can exit between the sample that stops it and the kill.
 
     Darwin refuses to signal a process group whose only member has exited
@@ -236,7 +254,19 @@ def test_reaping_an_observer_that_exited_after_its_last_sample() -> None:
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, unblocked)
         signal.signal(signal.SIGCHLD, handler)
-    runner._kill_observer(process)
+    stderr = tmp_path / "stderr"
+    stderr.touch()
+
+    def unexpected_sleep(seconds: float) -> None:
+        pytest.fail("waited for a stack after the observer exited")
+
+    monkeypatch.setattr(time, "sleep", unexpected_sleep)
+    try:
+        assert "(none written)" in runner._observer_stack(process, stderr)
+        assert process.returncode is None
+    finally:
+        if process.returncode is None:
+            runner._kill_observer(process)
     assert process.returncode == 0
 
 

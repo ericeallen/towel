@@ -44,6 +44,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -248,6 +249,21 @@ def _observation_incomplete(record: Record) -> bool:
     )
 
 
+def _observer_exited(pid: int) -> bool:
+    """Check for exit without releasing the PID used to kill the observer's group."""
+    if sys.platform == "darwin" and sys.version_info < (3, 13):
+        # These Pythons do not expose waitid on macOS.
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, fflags=select.KQ_NOTE_EXIT)
+        with contextlib.closing(select.kqueue()) as queue:
+            try:
+                queue.control([event], 0, 0)
+            except ProcessLookupError:
+                return True  # The unreaped child already exited.
+            return bool(queue.control(None, 1, 0))
+    else:
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
 def _kill_observer(process: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -290,10 +306,12 @@ def _observer_stack(process: subprocess.Popen[bytes], stderr: Path) -> str:
     registered yet dies of the signal instead, and writes nothing.
     """
     offset = stderr.stat().st_size
-    process.send_signal(signal.SIGUSR1)
+    # Popen.send_signal polls and may reap the leader before group cleanup.
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(process.pid, signal.SIGUSR1)
     deadline = time.monotonic() + OBSERVER_STACK_SECONDS
     size = offset
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not _observer_exited(process.pid):
         time.sleep(0.02)
         grown = stderr.stat().st_size
         if grown > offset and grown == size:
@@ -334,7 +352,8 @@ def _log_memory_stop(
     except Exception:  # noqa: BLE001 - the log must not change the verdict
         text = f"=== observer memory stop: pid {process.pid}, {stopped_by}; describing it failed:\n"
         text += traceback.format_exc()
-    print(text, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError, ValueError):
+        print(text, file=sys.stderr, flush=True)
 
 
 def _observer_failure(
@@ -367,7 +386,7 @@ def _observe_one(root: Path, spec: Path, work: Path, memory_bytes: int) -> Recor
         highest = 0
         samples: List[Sample] = []
         try:
-            while process.poll() is None:
+            while not _observer_exited(process.pid):
                 resident = _resident_bytes(process.pid)
                 samples.append((time.monotonic() - started, resident))
                 highest = max(highest, resident)
@@ -389,10 +408,7 @@ def _observe_one(root: Path, spec: Path, work: Path, memory_bytes: int) -> Recor
                     return {"observer_resource": "output"}
                 if time.monotonic() >= deadline:
                     return {"observer_timeout": True}
-                try:
-                    process.wait(timeout=0.01)
-                except subprocess.TimeoutExpired:
-                    pass
+                time.sleep(0.01)
         finally:
             _kill_observer(process)
     if process.returncode != 0 or not out.exists():

@@ -76,9 +76,10 @@ def largest_mappings(smaps: str, count: int = MAPPINGS_SHOWN) -> List[Tuple[int,
     return sorted(mappings, key=lambda mapping: -mapping[0])[:count]
 
 
-def _read(path: Path) -> str:
+def _read(path: Path, limit: int = -1) -> str:
     try:
-        return path.read_text(errors="replace")
+        with path.open("rb") as stream:
+            return stream.read(limit).decode(errors="replace")
     except OSError as error:
         return f"(unreadable: {error})"
 
@@ -86,14 +87,17 @@ def _read(path: Path) -> str:
 def _process_accounts(pid: int) -> List[str]:
     """The kernel's accounts of a live Linux process, as log sections."""
     proc = Path(f"/proc/{pid}")
+    status = _read(proc / "status").rstrip()
+    rollup = _read(proc / "smaps_rollup").rstrip()
+    cmdline = _read(proc / "cmdline", 1000).replace(chr(0), " ").strip()
     smaps = _read(proc / "smaps")
     largest = [f"{rss:>10} kB  {header}" for rss, header in largest_mappings(smaps)]
     return [
-        f"--- cmdline: {_read(proc / 'cmdline').replace(chr(0), ' ').strip()}",
+        f"--- cmdline: {cmdline}",
         f"--- /proc/{pid}/status ---",
-        _read(proc / "status").rstrip(),
+        status,
         f"--- /proc/{pid}/smaps_rollup ---",
-        _read(proc / "smaps_rollup").rstrip(),
+        rollup,
         f"--- mappings with the most resident memory (of /proc/{pid}/smaps) ---",
         *(largest or ["(none read)"]),
     ]
@@ -113,6 +117,7 @@ def describe_stop(
     ``alive`` says the process is still there to read (a sample stopped it
     before the kill); after exit only the samples remain.
     """
+    accounts = _process_accounts(pid) if alive and sys.platform == "linux" else []
     runner = os.getpid()
     lines = [
         f"=== observer memory stop: pid {pid}, {stopped_by}, {resident} bytes"
@@ -121,6 +126,5 @@ def describe_stop(
         f" Python {sys.version.split()[0]}",
         f"{len(samples)} samples (time since start: resident): {render_samples(samples)}",
     ]
-    if alive and sys.platform == "linux":
-        lines += _process_accounts(pid)
+    lines.extend(accounts)
     return "\n".join(lines)
