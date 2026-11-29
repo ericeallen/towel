@@ -42,6 +42,7 @@ import pytest
 
 from tests.compiler_golden_profiles import lifetime_refusal_profile
 from towel.unification.refactor_engine import UnificationRefactorEngine
+from towel.unification.warning_frames import site_refusal, stacklevel_refusal, warning_bindings
 
 _modules = itertools.count()
 
@@ -729,3 +730,126 @@ def test_a_callee_that_names_its_caller_is_refused_under_any_name(
     outcome = _refactored(tmp_path, _pair(lambda m: f"{callee}({m!r})", header=header), caplog)
     _assert_same_frames(tmp_path, outcome)
     assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+# --- Call sites that do not stand on lines of their own -------------------------
+
+
+def test_a_default_level_warning_whose_call_would_share_a_line_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The only block holding the second warning starts after a ``;``.
+
+    Its helper call would stand on the first warning's line, and the registry,
+    keyed by text and line, would show the two warnings once.
+    """
+    source = "import warnings\n\n\n" + "\n\n".join(
+        f"def {name}(value):\n"
+        "    warnings.warn('deprecated'); total = value + 1\n"
+        "    warnings.warn('deprecated')\n"
+        "    return total * 2\n"
+        for name in ("first", "second")
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+
+    def shown(path: Path) -> int:
+        module = _load(path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("default")
+            module.first(1)
+        return len(caught)
+
+    assert shown(outcome.path) == shown(tmp_path / "original.py") == 2, outcome.after
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+def test_a_default_level_warning_in_an_expression_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An expression's helper call stands inside a statement, on lines it may share."""
+    expression = "(\n        value\n        + (warnings.warn({m!r}) or 0)\n        + 1\n    )\n"
+    source = (
+        "import warnings\n\n\n"
+        f"def first(value):\n    total = {expression.format(m='first')}    return total\n\n\n"
+        f"def second(value):\n    return {expression.format(m='second')}"
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    assert not outcome.changed, outcome.after
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+# --- What a call site may pass ---------------------------------------------------
+
+_SITE_MODULE = (
+    "import warnings\n\n\n"
+    "def _deprecated(message):\n"
+    "    warnings.warn(message, DeprecationWarning, stacklevel=3)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "call, refused",
+    [
+        ("helper(value, warnings)", True),
+        ("helper(value, warnings.warn)", True),
+        ("helper(value, lambda: warnings.warn('w', stacklevel=2))", True),
+        ("helper(value, lambda: _deprecated('w'))", True),
+        ("helper(value, lambda m: print(m))", False),
+        ("helper(value, _deprecated('w'))", False),
+        ("helper(value, warnings.simplefilter)", False),
+    ],
+)
+def test_a_call_site_may_not_pass_warnings_or_defer_a_frame_count(call: str, refused: bool) -> None:
+    """Arguments run in the original frame before the helper; a lambda runs below the helper.
+
+    Passing the warnings module or ``warn`` is never proved; an eager call of a
+    callee that counts frames still runs in the original frame.
+    """
+    bindings = warning_bindings(ast.parse(_SITE_MODULE))
+    found = site_refusal(ast.parse(call, mode="eval").body, bindings)
+    assert (found is not None) == refused, found
+
+
+# --- Fixed-point runs ---------------------------------------------------------
+
+
+def test_a_helper_extracted_from_an_adjusted_helper_adds_one_more_frame(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``first`` and ``second`` share a helper (2 becomes 3); its body and ``third`` (3) share another.
+
+    The inner helper's warning then passes 4, and every function's warning
+    names the frame it named before.
+    """
+    source = "import warnings\n\n\n" + "\n\n".join(
+        f"def {name}(value):\n    {first_line}\n" + _body(_keyword(str(level))("deprecated"))
+        for name, first_line, level in (
+            ("first", "print('first')", 2),
+            ("second", "print('second')", 2),
+            ("third", "log = []", 3),
+        )
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    levels = sorted(
+        _stacklevel(call) or 0 for helper in _helpers(outcome.after) for call in _warn_calls(helper)
+    )
+    assert levels == [4], outcome.after
+    names = ("first", "second", "third")
+    original = tmp_path / "original.py"
+    assert _attributions(outcome.path, names) == _attributions(original, names), outcome.after
+
+
+def test_a_block_calling_an_adjusted_helper_is_refused() -> None:
+    """A helper whose warning passes 2 or more names a frame above it: wrapping its call moves that."""
+    module = ast.parse(
+        "import warnings\n\n\n"
+        "def __extracted_func_0(value):\n"
+        "    warnings.warn('deprecated', DeprecationWarning, stacklevel=3)\n"
+        "    return value\n\n\n"
+        "def first(value):\n"
+        "    print('first')\n"
+        "    return __extracted_func_0(value)\n"
+    )
+    first = module.body[-1]
+    assert isinstance(first, ast.FunctionDef)
+    assert stacklevel_refusal(first.body, warning_bindings(module)) is not None
