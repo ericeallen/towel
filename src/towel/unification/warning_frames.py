@@ -319,44 +319,141 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
         _escapes(reference, parent, in_class, bindings)
         for reference, parent, in_class in _references([module], bindings, into_frames=True)
     )
-    # Through every frame boundary: a warning issued in a comprehension, lambda,
-    # nested function or class of the callee may name the callee's caller.
-    counting, counting_escapes = _with_aliases(
-        module,
-        frozenset(
-            node.name
-            for node in ast.walk(module)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and any(
-                not _proved_in_a_callee(reference, parent, bindings)
-                for reference, parent, _ in _references(node.body, bindings, into_frames=True)
-            )
-        ),
+    reached = _frame_counting_definitions(module, bindings)
+    functions, constructors, counting_escapes = _with_aliases(
+        module, reached.functions, reached.constructors
     )
-    return WarningBindings(bindings.names, escapes or counting_escapes, counting)
+    return WarningBindings(
+        bindings.names,
+        escapes or reached.unnamed or counting_escapes,
+        functions | constructors,
+    )
 
 
-def _with_aliases(module: ast.AST, counting: FrozenSet[str]) -> Tuple[FrozenSet[str], bool]:
-    """``counting`` with every name assigned one of them, and whether one reaches anything else.
+def _counts_frames(body: Sequence[ast.AST], bindings: WarningBindings) -> bool:
+    """Whether code in ``body`` may warn about a frame above the one that runs it.
+
+    Through every frame boundary: a warning issued in a comprehension, lambda,
+    nested function or class of the callee may name the callee's caller.
+    """
+    return any(
+        not _proved_in_a_callee(reference, parent, bindings)
+        for reference, parent, _ in _references(body, bindings, into_frames=True)
+    )
+
+
+_NAMED_DECORATORS = frozenset({"classmethod", "property", "staticmethod"})
+"""Builtin decorators whose function is still run only where its name is read."""
+
+
+@dataclass(frozen=True)
+class _FrameCounting:
+    """How code reaches the module's frame-counting functions.
+
+    ``functions`` are reached where their name is read (a call, or an
+    attribute read of a method or property); ``constructors`` where they are
+    called (a class whose ``__init__`` or ``__new__`` counts frames, and those
+    names, for ``super().__init__()``). ``unnamed`` says one is reached by code
+    no name shows.
+    """
+
+    functions: FrozenSet[str]
+    constructors: FrozenSet[str]
+    unnamed: bool
+
+
+def _frame_counting_definitions(module: ast.AST, bindings: WarningBindings) -> _FrameCounting:
+    """Where calls reach the module's frame-counting functions, by the names that do.
+
+    Followed: a plain ``def``, one decorated only by ``classmethod``,
+    ``staticmethod`` or ``property`` (run where its name is read), a module's
+    own dunder such as ``__getattr__`` (run only through the module object,
+    from outside), a constructor, and a lambda assigned to a name. Any other
+    decorator (a setter, a registering decorator), any other dunder method
+    (``__call__``, ``__iter__``: run by an operation, not a read of its name)
+    and a lambda used as a value are reached by code no name shows.
+    """
+    bound = {name for node in ast.walk(module) for name in _all_names_bound_by(node)}
+    functions: Set[str] = set()
+    constructors: Set[str] = set()
+    unnamed = False
+    for node, parent, in_class in _walk([module], into_frames=True):
+        if isinstance(node, ast.Lambda):
+            if _counts_frames([node.body], bindings):
+                use = _use(node, parent, in_class)
+                functions.update(_targets(parent) if use is _Use.NAMED else ())
+                # Called where written, it runs below its writer, which is refused or counted.
+                unnamed |= use is _Use.OTHER
+            continue
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not _counts_frames(node.body, bindings):
+            continue
+        dunder = node.name.startswith("__") and node.name.endswith("__")
+        named_decorators = all(
+            isinstance(d, ast.Name) and d.id in _NAMED_DECORATORS and d.id not in bound
+            for d in node.decorator_list
+        )
+        if not named_decorators:
+            unnamed = True
+        elif not dunder or isinstance(parent, ast.Module):
+            functions.add(node.name)
+        elif node.name in ("__init__", "__new__") and isinstance(parent, ast.ClassDef):
+            constructors.update((node.name, parent.name))
+        else:
+            unnamed = True
+    return _FrameCounting(frozenset(functions), frozenset(constructors), unnamed)
+
+
+def _all_names_bound_by(node: ast.AST) -> Iterator[str]:
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        yield from (name for name, _ in _import_sources(node))
+    else:
+        yield from _names_bound_by(node)
+
+
+def _with_aliases(
+    module: ast.AST, functions: FrozenSet[str], constructors: FrozenSet[str]
+) -> Tuple[FrozenSet[str], FrozenSet[str], bool]:
+    """Both sets with every name assigned one of them, and whether a function reaches anything else.
 
     Calls are matched by name, so ``_deprecated = _raw_deprecated`` (the shape
-    ``merge_module_helpers`` leaves) makes ``_deprecated`` count too; one passed
-    as an argument, stored in a container or attribute, or wrapped (a
-    ``functools.partial``) reaches calls no name shows, as ``warn`` does.
+    ``merge_module_helpers`` leaves) makes ``_deprecated`` count too; a
+    function passed as an argument, stored in a container or attribute, or
+    wrapped (a ``functools.partial``) reaches calls no name shows, as ``warn``
+    does. A class used as a value (a base, ``isinstance``, an annotation) is
+    not counted so: code that constructs it without calling its name is
+    outside the promise (KNOWN_LIMITATIONS, "Warnings").
     """
     walked = list(_walk([module], into_frames=True))
     while True:
         uses = [
-            (_use(node, parent, in_class), parent)
+            (_read_name(node), _use(node, parent, in_class), parent)
             for node, parent, in_class in walked
-            if _names_one_of(node, counting)
+            if _names_one_of(node, functions | constructors)
         ]
-        aliases = {
-            target for use, parent in uses if use is _Use.NAMED for target in _targets(parent)
-        }
-        if aliases <= counting:
-            return counting, any(use is _Use.OTHER for use, _ in uses)
-        counting = counting | aliases
+
+        def assigned(names: FrozenSet[str]) -> FrozenSet[str]:
+            return names | {
+                target
+                for name, use, parent in uses
+                if name in names and use is _Use.NAMED
+                for target in _targets(parent)
+            }
+
+        widened = (assigned(functions), assigned(constructors))
+        if widened == (functions, constructors):
+            escapes = any(use is _Use.OTHER and name in functions for name, use, _ in uses)
+            return functions, constructors, escapes
+        functions, constructors = widened
+
+
+def _read_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    raise AssertionError(node)
 
 
 def _names_one_of(node: ast.AST, names: FrozenSet[str]) -> bool:

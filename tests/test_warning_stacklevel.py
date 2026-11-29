@@ -828,6 +828,102 @@ def test_a_callee_that_names_its_caller_is_refused_under_any_name(
     assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
 
 
+_WARNS_FOR_ITS_CALLER = "warnings.warn(message, DeprecationWarning, stacklevel=STACKLEVEL)"
+
+UNNAMED = {
+    "class-constructor": (
+        "class OldWidget:\n    def __init__(self, message):\n        WARN\n",
+        lambda m: f"_ = OldWidget({m!r})",
+        2,
+    ),
+    "module-lambda": (
+        "_deprecated = lambda message: WARN\n",
+        lambda m: f"_deprecated({m!r})",
+        3,
+    ),
+    "factory-lambda": (
+        "def _make():\n    return lambda message: WARN\n\n\n_deprecated = _make()\n",
+        lambda m: f"_deprecated({m!r})",
+        3,
+    ),
+    "registering-decorator": (
+        "_HANDLERS = {}\n\n\ndef _register(function):\n"
+        "    _HANDLERS['deprecated'] = function\n    return function\n\n\n"
+        "@_register\ndef _raw_deprecated(message):\n    WARN\n",
+        lambda m: f"_HANDLERS['deprecated']({m!r})",
+        3,
+    ),
+    "property": (
+        "class _Widget:\n    @property\n    def old(self):\n"
+        "        message = 'old'\n        WARN\n\n\n_WIDGET = _Widget()\n",
+        lambda m: f"_ = (_WIDGET.old, {m!r})",
+        2,
+    ),
+    "classmethod": (
+        "class _Old:\n    @classmethod\n    def make(cls, message):\n        WARN\n",
+        lambda m: f"_Old.make({m!r})",
+        3,
+    ),
+    "call-hook": (
+        "class _Deprecator:\n    def __call__(self, message):\n        WARN\n\n\n"
+        "_deprecated = _Deprecator()\n",
+        lambda m: f"_deprecated({m!r})",
+        3,
+    ),
+    "attribute-hook": (
+        "class _Lazy:\n    def __getattr__(self, message):\n        WARN\n\n\n_LAZY = _Lazy()\n",
+        lambda m: f"_ = (_LAZY.missing, {m!r})",
+        2,
+    ),
+}
+"""A same-module callee that names its caller's frame, run by code that never calls its name.
+
+Each is the module's header, the block's line, and the callee's stacklevel.
+"""
+
+
+@pytest.mark.parametrize("case", sorted(UNNAMED))
+def test_a_callee_that_names_its_caller_is_refused_when_reached_without_its_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    header, line, level = UNNAMED[case]
+    warn = _WARNS_FOR_ITS_CALLER.replace("STACKLEVEL", str(level))
+    outcome = _refactored(
+        tmp_path, _pair(line, header="import warnings\n\n\n" + header.replace("WARN", warn)), caplog
+    )
+    _assert_same_frames(tmp_path, outcome)
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+UNREACHED = {
+    # Run through the module object, by code in other modules.
+    "module-getattr": "def __getattr__(message):\n    WARN\n",
+    # Bases, isinstance and annotations do not call it.
+    "class-used-as-a-value": (
+        "class OldWidget:\n    def __init__(self, message):\n        WARN\n\n\n"
+        "class NewWidget(OldWidget):\n    pass\n\n\n"
+        "def is_old(widget: OldWidget) -> bool:\n    return isinstance(widget, OldWidget)\n"
+    ),
+}
+"""Frame-counting code that no block can reach: a block's own warning is still adjusted."""
+
+
+@pytest.mark.parametrize("case", sorted(UNREACHED))
+def test_frame_counting_code_no_block_reaches_does_not_refuse(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    warn = _WARNS_FOR_ITS_CALLER.replace("STACKLEVEL", "2")
+    outcome = _refactored(
+        tmp_path,
+        _pair(
+            _keyword("2"), header="import warnings\n\n\n" + UNREACHED[case].replace("WARN", warn)
+        ),
+        caplog,
+    )
+    _assert_moved_with_one_added_frame(outcome, 2)
+    _assert_same_frames(tmp_path, outcome)
+
+
 # --- Call sites that do not stand on lines of their own -------------------------
 
 

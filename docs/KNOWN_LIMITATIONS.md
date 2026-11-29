@@ -143,11 +143,26 @@ Otherwise Towel leaves the block alone (`unadjustable_stacklevel`). So it does a
 block that passes `stacklevel` to any other call, or calls a function of the
 same module whose code, including its comprehensions, lambdas and nested
 functions or classes, issues a warning that may name a frame above it, by its
-own name or a name assigned it (`_deprecated = _raw_deprecated`). Where such a
+own name or a name assigned it (`_deprecated = _raw_deprecated`). A method,
+including one under `@classmethod`, `@staticmethod` or `@property`, counts
+where its name is read; a class whose `__init__` or `__new__` does so counts
+where it is called; a lambda counts by the name assigned it. Where such a
 function reaches a value other than a name (a container, an argument,
-`functools.partial`), Towel moves no block of that module. A function in another
-module that warns for its caller, or a longer chain of calls, can still name the
-helper once the call to it moves: mark such code with `# towel: no-extract`.
+`functools.partial`), has any other decorator (a setter, a registering
+decorator), is a dunder method other than a constructor (`__call__`,
+`__iter__`, `__getattr__`), or is a lambda used as a value, Towel moves no
+block of that module.
+
+What stays outside the promise is code Towel cannot see reaching such a
+function: a function in another module that warns for its caller, a longer
+chain of calls, and same-module code reached without its name being read,
+such as a method fetched by `getattr(obj, name)` or `hasattr`, or called by
+name from C (a `keys` method run by `**obj`, a `write` method run by
+`print(..., file=obj)`), a class constructed without a call of its name
+(`cls()`, `type(self)()`, a subclass, `copy`, `dataclasses.replace`), and a
+module's own `__getattr__` reached through the module object. Any of these
+can still name the helper once the call to it moves: mark such code with
+`# towel: no-extract`.
 
 ## What Towel leaves alone
 
