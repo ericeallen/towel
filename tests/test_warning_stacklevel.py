@@ -480,6 +480,36 @@ def test_two_default_level_warnings_in_one_block_are_refused(
     _assert_left_in_place(outcome)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="the type statement is Python 3.12+")
+def test_a_warning_in_a_type_alias_value_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``type _T = ...`` evaluates its value in a frame of its own, when ``__value__`` is read.
+
+    Whoever reads it is the frame the warning names, not the block, so raising
+    the level in a helper would name a frame one higher.
+    """
+    outcome = _refactored(
+        tmp_path,
+        _pair(
+            lambda m: f"type _T = warnings.warn({m!r}, DeprecationWarning, stacklevel=2)",
+            returned="total, _T",
+        ),
+        caplog,
+    )
+
+    def read_aliases(path: Path) -> List[Attribution]:
+        module = _load(path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for name in ("first", "second"):
+                _through_a_caller(lambda value: getattr(module, name)(value)[1].__value__, 1)
+        return [(str(Path(w.filename).resolve()), w.lineno) for w in caught]
+
+    assert read_aliases(outcome.path) == read_aliases(tmp_path / "original.py"), outcome.after
+    _assert_left_in_place(outcome)
+
+
 def test_a_default_level_warning_in_a_callee_does_not_refuse(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -70,7 +70,7 @@ _LARGEST_LEVEL = 2**31 - 2
 _STACKLEVEL_POSITION = 2
 """``warnings.warn(message, category, stacklevel, source)``."""
 
-_FRAME_BOUNDARIES = (
+_FRAME_BOUNDARIES: Tuple[type, ...] = (
     ast.FunctionDef,
     ast.AsyncFunctionDef,
     ast.ClassDef,
@@ -79,8 +79,11 @@ _FRAME_BOUNDARIES = (
     ast.SetComp,
     ast.DictComp,
     ast.GeneratorExp,
-)
-"""The nodes whose code may run in a frame other than the code around them."""
+) + tuple(getattr(ast, kind) for kind in ("TypeAlias",) if hasattr(ast, kind))
+"""The nodes whose code may run in a frame other than the code around them.
+
+``TypeAlias`` (``type _T = ...``, Python 3.12+; 3.11's AST has no such class).
+"""
 
 
 def _opens_a_frame(node: ast.AST) -> bool:
@@ -88,7 +91,9 @@ def _opens_a_frame(node: ast.AST) -> bool:
 
     The one frame-boundary test. Functions (generators and coroutines among
     them), lambdas, class bodies and generator expressions run in frames of
-    their own, called by whoever calls them; list, set and dict comprehensions
+    their own, called by whoever calls them; a ``type`` statement's value, type
+    parameter bounds and defaults run in frames of their own, when whoever
+    reads them reads them (PEP 695); list, set and dict comprehensions
     do too before Python 3.12 and run in the enclosing frame from 3.12 (PEP 709).
     Each counts as a boundary on every version, so the two directions it is used
     in stay conservative: a ``warnings.warn`` past a boundary in a block is not
@@ -574,7 +579,9 @@ def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings)
         if call is None:
             return _reference_refusal(bindings.denotation(reference))
         if id(call) not in own:
-            return "warnings.warn is called in a nested function, lambda or comprehension"
+            return (
+                "warnings.warn is called in a nested function, lambda, comprehension or type alias"
+            )
         refusal = _call_refusal(call)
         if refusal is not None:
             return refusal
