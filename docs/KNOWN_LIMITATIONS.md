@@ -140,7 +140,8 @@ that is certain:
 
 Otherwise Towel leaves the block alone (`unadjustable_stacklevel`). So it does a
 block that passes `stacklevel` to any other call, or calls a function of the
-same module whose own warning names a frame above it. A function in another
+same module whose code, including its comprehensions, lambdas and nested
+functions or classes, issues a warning that may name a frame above it. A function in another
 module that warns for its caller, or a longer chain of calls, can still name the
 helper once the call to it moves: mark such code with `# towel: no-extract`.
 

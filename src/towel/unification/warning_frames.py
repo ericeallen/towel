@@ -70,7 +70,7 @@ _LARGEST_LEVEL = 2**31 - 2
 _STACKLEVEL_POSITION = 2
 """``warnings.warn(message, category, stacklevel, source)``."""
 
-_NESTED_SCOPES = (
+_FRAME_BOUNDARIES = (
     ast.FunctionDef,
     ast.AsyncFunctionDef,
     ast.ClassDef,
@@ -80,7 +80,22 @@ _NESTED_SCOPES = (
     ast.DictComp,
     ast.GeneratorExp,
 )
-"""Code that runs in a frame of its own, whose relation to the helper's frame Towel cannot know."""
+"""The nodes whose code may run in a frame other than the code around them."""
+
+
+def _opens_a_frame(node: ast.AST) -> bool:
+    """Whether code inside ``node`` may run in a frame other than the code around it.
+
+    The one frame-boundary test. Functions (generators and coroutines among
+    them), lambdas, class bodies and generator expressions run in frames of
+    their own, called by whoever calls them; list, set and dict comprehensions
+    do too before Python 3.12 and run in the enclosing frame from 3.12 (PEP 709).
+    Each counts as a boundary on every version, so the two directions it is used
+    in stay conservative: a ``warnings.warn`` past a boundary in a block is not
+    in the helper's own frame (refused), and a callee's code past a boundary is
+    still the callee's (``frame_counting`` reads it).
+    """
+    return isinstance(node, _FRAME_BOUNDARIES)
 
 
 class UnadjustableStacklevel(RefactoringError):
@@ -284,13 +299,15 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
         _escapes(reference, parent, in_class, bindings)
         for reference, parent, in_class in _references([module], bindings, into_frames=True)
     )
+    # Through every frame boundary: a warning issued in a comprehension, lambda,
+    # nested function or class of the callee may name the callee's caller.
     counting = frozenset(
         node.name
         for node in ast.walk(module)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and any(
             not _proved_in_a_callee(reference, parent, bindings)
-            for reference, parent, _ in _references(node.body, bindings, into_frames=False)
+            for reference, parent, _ in _references(node.body, bindings, into_frames=True)
         )
     )
     return WarningBindings(bindings.names, escapes, counting)
@@ -360,7 +377,7 @@ def _references(
             and bindings.denotation(node) is not None
         ):
             yield node, parent, in_class
-        if into_frames or not isinstance(node, _NESTED_SCOPES):
+        if into_frames or not _opens_a_frame(node):
             inner = isinstance(node, ast.ClassDef) or (
                 in_class
                 and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
@@ -374,7 +391,7 @@ def _own_nodes(statements: Sequence[ast.AST]) -> Iterator[ast.AST]:
     while pending:
         node = pending.pop()
         yield node
-        if not isinstance(node, _NESTED_SCOPES):
+        if not _opens_a_frame(node):
             pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
 

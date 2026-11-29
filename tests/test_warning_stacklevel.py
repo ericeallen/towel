@@ -634,3 +634,46 @@ def test_warn_bound_to_a_name_by_assignment_is_adjusted(
     assert len(moved) == 1, outcome.after
     assert _stacklevel(moved[0]) == 3, outcome.after
     _assert_same_frames(tmp_path, outcome)
+
+
+# --- Callees whose warning is issued below their own frame -----------------------
+
+
+def _callee(body: str) -> str:
+    return "import warnings\n\n\ndef _deprecated(message):\n" + textwrap.indent(body, "    ")
+
+
+BELOW_THE_CALLEE = {
+    "list-comprehension": _callee(
+        "[warnings.warn(m, DeprecationWarning, stacklevel=3) for m in [message]]\n"
+    ),
+    "set-comprehension": _callee(
+        "{warnings.warn(m, DeprecationWarning, stacklevel=3) for m in [message]}\n"
+    ),
+    "dict-comprehension": _callee(
+        "{m: warnings.warn(m, DeprecationWarning, stacklevel=3) for m in [message]}\n"
+    ),
+    "generator-expression": _callee(
+        "list(warnings.warn(m, DeprecationWarning, stacklevel=3) for m in [message])\n"
+    ),
+    "lambda": _callee("(lambda: warnings.warn(message, DeprecationWarning, stacklevel=3))()\n"),
+    "nested-function": _callee(
+        "def inner():\n    warnings.warn(message, DeprecationWarning, stacklevel=3)\n\n" "inner()\n"
+    ),
+    "nested-class": _callee(
+        "class _Body:\n    warnings.warn(message, DeprecationWarning, stacklevel=3)\n"
+    ),
+}
+"""A callee whose warning, issued in a frame it opens (or, for a comprehension on 3.12+,
+in its own), names the frame that called it: moving that call would name the helper."""
+
+
+@pytest.mark.parametrize("case", sorted(BELOW_THE_CALLEE))
+def test_a_callee_warning_from_a_frame_below_it_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    outcome = _refactored(
+        tmp_path, _pair(lambda m: f"_deprecated({m!r})", header=BELOW_THE_CALLEE[case]), caplog
+    )
+    _assert_same_frames(tmp_path, outcome)
+    _assert_left_in_place(outcome)
