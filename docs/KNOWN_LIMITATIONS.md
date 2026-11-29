@@ -121,8 +121,15 @@ warning then names the same caller as before; at the default level it names the
 original function, at the line of its helper call. Towel does this only where
 that is certain:
 
-- the call is `warnings.warn`, imported by `import warnings` or
-  `from warnings import warn` under a name the module binds to nothing else;
+- the call is a direct call of `warnings.warn`, through a name the module
+  binds to the `warnings` module or to `warn` and to nothing else, by
+  `import warnings`, `from warnings import warn` or an assignment such as
+  `_warn = warnings.warn`;
+- the block uses the `warnings` module, `warn` and `warn_explicit` in no other
+  way (passing one as an argument, storing it, `getattr(warnings, ...)`), and the
+  module never lets one reach a value other than a name (an attribute, a
+  container, an argument, `functools.partial`): where it does, any call could
+  reach `warn`, and Towel moves no block of that module that makes a call;
 - the stacklevel is a whole-number literal of 1 or more, not a variable, an
   expression or `**kwargs`, and the call passes no `skip_file_prefixes`;
 - the call runs in the block itself, not in a lambda, comprehension or nested

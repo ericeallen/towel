@@ -75,8 +75,9 @@ _UNADJUSTABLE_STACKLEVEL = _says(
     "A warnings.warn call in the block names a frame by its stacklevel, and Towel keeps that"
     " frame only by raising a literal stacklevel of 1 or more by one in a new helper of the same"
     " module: here the stacklevel is computed, the call is in a lambda, comprehension or nested"
-    " function, the block calls code that passes or counts a stacklevel of its own, or the"
-    " helper would be an existing function or in another module.",
+    " function, the warnings module or warn is used other than by calling warn, the block calls"
+    " code that passes or counts a stacklevel of its own, or the helper would be an existing"
+    " function or in another module.",
     "Write the stacklevel as a number where you can.",
 )
 

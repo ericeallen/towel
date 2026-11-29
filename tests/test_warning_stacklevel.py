@@ -531,3 +531,106 @@ def test_a_block_holding_a_warning_does_not_reuse_an_existing_function(
     original = tmp_path / "original.py"
     names = ("notify", "caller")
     assert _attributions(outcome.path, names) == _attributions(original, names), outcome.after
+
+
+# --- References to the warnings module other than a direct call -----------------
+
+
+_QUIET_SINK = (
+    "class _Quiet:\n    def warn(self, *args, **kwargs):\n        pass\n\n\n_QUIET = _Quiet()\n"
+)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["'deprecated', DeprecationWarning, 2", "'deprecated'"],
+    ids=["stacklevel-2", "default-stacklevel"],
+)
+def test_the_warnings_module_unified_with_another_receiver_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, arguments: str
+) -> None:
+    """``warnings.warn`` and ``sink.warn`` unify into ``_param_0.warn``: the site passes ``warnings``.
+
+    The helper's call is not one Towel can see as ``warnings.warn``, so it would
+    move unadjusted and ``first``'s warning would name a frame lower.
+    """
+    body = textwrap.indent(
+        "total = value + 1\nRECEIVER.warn(ARGS)\ntotal = total * 2\ntotal = total - 3\n"
+        "total = total * 5\nreturn total\n",
+        "    ",
+    ).replace("ARGS", arguments)
+    source = (
+        f"import warnings\n\n\n{_QUIET_SINK}\n\n"
+        f"def first(value, sink=_QUIET):\n{body.replace('RECEIVER', 'warnings')}\n\n"
+        f"def second(value, sink=_QUIET):\n{body.replace('RECEIVER', 'sink')}"
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    _assert_same_frames(tmp_path, outcome)
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+REFERENCED = {
+    "module-passed-as-a-value": (
+        lambda m: f"_emit(warnings, {m!r})",
+        "import warnings\n\n\n"
+        "def _emit(module, message):\n"
+        "    module.warn(message, DeprecationWarning, stacklevel=3)\n",
+    ),
+    "warn-reached-by-getattr": (
+        lambda m: f"getattr(warnings, 'warn')({m!r}, DeprecationWarning, 2)",
+        "import warnings\n",
+    ),
+    "warn-stored-on-an-object": (
+        lambda m: f"_HOLDER.warn({m!r}, DeprecationWarning, 2)",
+        "import warnings\n\n\nclass _Holder:\n    def __init__(self):\n"
+        "        self.warn = warnings.warn\n\n\n_HOLDER = _Holder()\n",
+    ),
+    "warn-stored-in-a-class-body": (
+        lambda m: f"_Notices.warn({m!r}, DeprecationWarning, 2)",
+        "import warnings\n\n\nclass _Notices:\n    if True:\n        warn = warnings.warn\n",
+    ),
+    "warn-bound-in-a-partial": (
+        lambda m: f"_deprecate({m!r})",
+        "import functools\nimport warnings\n\n"
+        "_deprecate = functools.partial(warnings.warn, category=DeprecationWarning, stacklevel=2)\n",
+    ),
+}
+"""Ways of reaching ``warnings.warn`` that Towel's names cannot follow: each is refused."""
+
+
+@pytest.mark.parametrize("case", sorted(REFERENCED))
+def test_warnings_reached_other_than_by_a_direct_call_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    warn, header = REFERENCED[case]
+    outcome = _refactored(tmp_path, _pair(warn, header=header), caplog)
+    _assert_same_frames(tmp_path, outcome)
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+@pytest.mark.parametrize(
+    "header, warn",
+    [
+        ("import warnings\n\n_warn = warnings.warn\n", "_warn"),
+        ("import warnings\n\nnotices = warnings\n", "notices.warn"),
+        ("from warnings import warn\n\n_warn = warn\n", "_warn"),
+    ],
+    ids=["function-assigned-to-a-name", "module-assigned-to-a-name", "import-assigned-on"],
+)
+def test_warn_bound_to_a_name_by_assignment_is_adjusted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, header: str, warn: str
+) -> None:
+    """A name the module binds only to ``warnings.warn`` is ``warnings.warn``, by its binding."""
+    outcome = _refactored(
+        tmp_path, _pair(lambda m: f"{warn}({m!r}, DeprecationWarning, 2)", header=header), caplog
+    )
+    helpers = _helpers(outcome.after)
+    moved = [
+        call
+        for helper in helpers
+        for call in ast.walk(helper)
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == warn
+    ]
+    assert len(moved) == 1, outcome.after
+    assert _stacklevel(moved[0]) == 3, outcome.after
+    _assert_same_frames(tmp_path, outcome)

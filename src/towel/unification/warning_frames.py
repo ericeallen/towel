@@ -26,7 +26,11 @@ the line of its helper call. The argument holds for ``s >= 1`` only.
 
 So a block is moved only when every ``warnings.warn`` in it can be adjusted
 that way (``stacklevel_refusal`` says why not), and the helper's calls are then
-adjusted once (``with_kept_warning_frames``). KNOWN_LIMITATIONS ("Warnings")
+adjusted once (``with_kept_warning_frames``). What an expression denotes is
+decided by the module's bindings (``WarningBindings``), never by how it is
+spelled: the one reference Towel proves is a direct call of ``warnings.warn``,
+and any other use of the warnings module, of ``warn`` or ``warn_explicit``, or
+of a name that might be one of them, is refused. KNOWN_LIMITATIONS ("Warnings")
 states the conditions for users; tests/test_warning_stacklevel.py checks the
 argument on the interpreter it runs on.
 """
@@ -35,8 +39,22 @@ from __future__ import annotations
 
 import ast
 import copy
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, FrozenSet, Iterator, List, Optional, Sequence, Set, Union
+from dataclasses import dataclass, field
+import enum
+from types import MappingProxyType
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from weakref import WeakKeyDictionary
 
 from .class_private import _TYPE_PARAMETERS
@@ -69,76 +87,213 @@ class UnadjustableStacklevel(RefactoringError):
     """Moving the code would change the frame one of its warnings names."""
 
 
-@dataclass(frozen=True)
-class WarnSpellings:
-    """How one module can reach ``warnings.warn``, and what in it counts frames above itself.
+class Denotation(enum.Enum):
+    """What a name or attribute chain may evaluate to, when it is anything warnings-related."""
 
-    ``modules`` and ``functions`` are names bound only to the ``warnings``
-    module and to ``warnings.warn``; ``ambiguous`` are names bound to one of
-    them somewhere and to something else elsewhere. ``frame_counting`` names
-    the module's functions whose own code calls ``warnings.warn`` with a
-    stacklevel other than 1, so their warning names a frame above them.
+    MODULE = "the warnings module"
+    WARN = "warnings.warn"
+    WARN_EXPLICIT = "warnings.warn_explicit"
+    UNKNOWN = "possibly the warnings module or one of its functions"
+
+
+_FRAME_FREE_ATTRIBUTES = frozenset(
+    {
+        "catch_warnings",
+        "defaultaction",
+        "filters",
+        "filterwarnings",
+        "formatwarning",
+        "onceregistry",
+        "resetwarnings",
+        "showwarning",
+        "simplefilter",
+        "WarningMessage",
+    }
+)
+"""Attributes of the warnings module that neither issue a warning nor give access to one that does.
+
+Every other attribute (``deprecated`` and ``_deprecated`` count frames, and
+``__dict__`` holds ``warn``) is treated as possibly ``warn``.
+"""
+
+_WARN_FUNCTIONS: Mapping[str, Denotation] = MappingProxyType(
+    {"warn": Denotation.WARN, "warn_explicit": Denotation.WARN_EXPLICIT}
+)
+
+
+def _attribute_denotation(base: Optional[Denotation], attribute: str) -> Optional[Denotation]:
+    """What ``base.attribute`` denotes, for ``base`` denoting ``base``."""
+    if base is None:
+        return None
+    if base is Denotation.MODULE or base is Denotation.UNKNOWN:
+        if attribute in _FRAME_FREE_ATTRIBUTES:
+            return None
+        if base is Denotation.MODULE:
+            return _WARN_FUNCTIONS.get(attribute, Denotation.UNKNOWN)
+        return Denotation.UNKNOWN
+    if base is Denotation.WARN or base is Denotation.WARN_EXPLICIT:
+        return Denotation.UNKNOWN
+    raise AssertionError(base)
+
+
+@dataclass(frozen=True)
+class WarningBindings:
+    """What one module binds to the warnings module and its warning functions.
+
+    ``names`` maps each name the module binds (by import, import-as,
+    from-import, or assignment to the name in any scope) to the warnings
+    module, ``warn`` or ``warn_explicit`` to what it denotes; a name also bound
+    to anything else, or to something unknown, is ``UNKNOWN``. ``escapes`` says
+    one of them reaches something other than a name (an argument, an attribute,
+    a container, a return value), where any call could reach it.
+    ``frame_counting`` names the module's functions whose own code may name a
+    frame above them.
     """
 
-    modules: FrozenSet[str] = frozenset()
-    functions: FrozenSet[str] = frozenset()
-    ambiguous: FrozenSet[str] = frozenset()
+    names: Mapping[str, Denotation] = field(default_factory=lambda: MappingProxyType({}))
+    escapes: bool = False
     frame_counting: FrozenSet[str] = frozenset()
 
+    def denotation(self, expression: ast.AST) -> Optional[Denotation]:
+        """What ``expression`` denotes, or None when it is provably none of them."""
+        if isinstance(expression, ast.Name):
+            return self.names.get(expression.id)
+        if isinstance(expression, ast.Attribute):
+            return _attribute_denotation(self.denotation(expression.value), expression.attr)
+        return None
 
-_SPELLINGS: "WeakKeyDictionary[ast.AST, WarnSpellings]" = WeakKeyDictionary()
+
+_BINDINGS: "WeakKeyDictionary[ast.AST, WarningBindings]" = WeakKeyDictionary()
 
 
-def warn_spellings(module: Optional[ast.AST]) -> WarnSpellings:
-    """The module's ``WarnSpellings``, computed once per tree."""
+def warning_bindings(module: Optional[ast.AST]) -> WarningBindings:
+    """The module's ``WarningBindings``, computed once per tree."""
     if module is None:
-        return WarnSpellings()
-    known = _SPELLINGS.get(module)
+        return WarningBindings()
+    known = _BINDINGS.get(module)
     if known is None:
-        known = _spellings_of(module)
-        _SPELLINGS[module] = known
+        known = _bindings_of(module)
+        _BINDINGS[module] = known
     return known
 
 
-def _spellings_of(module: ast.AST) -> WarnSpellings:
-    to_module: Set[str] = set()
-    to_warn: Set[str] = set()
-    other: Set[str] = set()
+Source = Union[Denotation, None, ast.expr]
+"""One binding of a name: what it denotes, or the expression assigned to it."""
+
+
+def _import_sources(
+    node: Union[ast.Import, ast.ImportFrom],
+) -> Iterator[Tuple[str, Source]]:
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            root = alias.name.partition(".")[0]
+            if root != "warnings":
+                yield alias.asname or root, None
+            elif alias.asname is None or alias.name == "warnings":
+                yield alias.asname or root, Denotation.MODULE
+            else:
+                yield alias.asname, Denotation.UNKNOWN
+        return
+    from_warnings = node.level == 0 and node.module == "warnings"
+    for alias in node.names:
+        if alias.name == "*":
+            if from_warnings:
+                yield "warn", Denotation.WARN
+                yield "warn_explicit", Denotation.WARN_EXPLICIT
+                yield "deprecated", Denotation.UNKNOWN
+            continue
+        bound = alias.asname or alias.name
+        if not from_warnings or alias.name in _FRAME_FREE_ATTRIBUTES:
+            yield bound, None
+        else:
+            yield bound, _WARN_FUNCTIONS.get(alias.name, Denotation.UNKNOWN)
+
+
+def _assigned_names(node: ast.AST) -> Optional[Tuple[List[ast.Name], ast.expr]]:
+    """The names ``node`` assigns one expression to, when it does nothing else."""
+    if isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
+        return [t for t in node.targets if isinstance(t, ast.Name)], node.value
+    if (
+        isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.value is not None
+    ):
+        return [node.target], node.value
+    return None
+
+
+def _combined(denotations: Sequence[Optional[Denotation]]) -> Optional[Denotation]:
+    """What a name denotes, given what each of its bindings denotes."""
+    found = set(denotations)
+    if found == {None}:
+        return None
+    if len(found) == 1:
+        (only,) = found
+        return only
+    return Denotation.UNKNOWN
+
+
+def _bindings_of(module: ast.AST) -> WarningBindings:
+    sources: Dict[str, List[Source]] = {}
+    tracked_targets: Set[int] = set()
     other_star_import = False
     for node in ast.walk(module):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                bound = alias.asname or alias.name.partition(".")[0]
-                is_warnings = alias.name == "warnings"
-                (to_module if is_warnings else other).add(bound)
-        elif isinstance(node, ast.ImportFrom):
-            from_warnings = node.level == 0 and node.module == "warnings"
-            for alias in node.names:
-                if alias.name == "*":
-                    if from_warnings:
-                        to_warn.add("warn")
-                    else:
-                        other_star_import = True
-                    continue
-                bound = alias.asname or alias.name
-                (to_warn if from_warnings and alias.name == "warn" else other).add(bound)
-        else:
-            other.update(_names_bound_by(node))
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            other_star_import |= (
+                isinstance(node, ast.ImportFrom)
+                and any(alias.name == "*" for alias in node.names)
+                and not (node.level == 0 and node.module == "warnings")
+            )
+            for name, source in _import_sources(node):
+                sources.setdefault(name, []).append(source)
+            continue
+        assigned = _assigned_names(node)
+        if assigned is not None:
+            targets, value = assigned
+            for target in targets:
+                tracked_targets.add(id(target))
+                sources.setdefault(target.id, []).append(value)
+        if id(node) not in tracked_targets:
+            for name in _names_bound_by(node):
+                sources.setdefault(name, []).append(None)
     if other_star_import:
-        other |= to_module | to_warn
-    ambiguous = (to_module | to_warn) & other | (to_module & to_warn)
-    spellings = WarnSpellings(
-        modules=frozenset(to_module - ambiguous),
-        functions=frozenset(to_warn - ambiguous),
-        ambiguous=frozenset(ambiguous),
+        # A star import may rebind any name.
+        for found in sources.values():
+            found.append(None)
+    names: Dict[str, Denotation] = {}
+    while True:
+        bindings = WarningBindings(MappingProxyType(dict(names)))
+        resolved = {
+            name: denotation
+            for name, found in sources.items()
+            if (
+                denotation := _combined(
+                    [
+                        bindings.denotation(source) if isinstance(source, ast.expr) else source
+                        for source in found
+                    ]
+                )
+            )
+            is not None
+        }
+        if resolved == names:
+            break
+        names = resolved
+    bindings = WarningBindings(MappingProxyType(names))
+    escapes = any(
+        _escapes(reference, parent, in_class, bindings)
+        for reference, parent, in_class in _references([module], bindings, into_frames=True)
     )
     counting = frozenset(
         node.name
         for node in ast.walk(module)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and any(_names_a_frame_above(call, spellings) for call in _own_calls(node.body))
+        and any(
+            not _proved_in_a_callee(reference, parent, bindings)
+            for reference, parent, _ in _references(node.body, bindings, into_frames=False)
+        )
     )
-    return WarnSpellings(spellings.modules, spellings.functions, spellings.ambiguous, counting)
+    return WarningBindings(bindings.names, escapes, counting)
 
 
 def _names_bound_by(node: ast.AST) -> Iterator[str]:
@@ -162,11 +317,56 @@ def _names_bound_by(node: ast.AST) -> Iterator[str]:
             yield name
 
 
-def _own_calls(statements: Sequence[ast.AST]) -> Iterator[ast.Call]:
-    """The calls that run in the frame of the code holding ``statements``."""
-    for node in _own_nodes(statements):
-        if isinstance(node, ast.Call):
-            yield node
+class _Use(enum.Enum):
+    """How the code around a reference uses it."""
+
+    CALLED = "called"
+    NAMED = "assigned to a name"
+    OTHER = "used as a value"
+
+
+def _use(reference: ast.AST, parent: Optional[ast.AST], in_class: bool) -> _Use:
+    if isinstance(parent, ast.Call) and parent.func is reference:
+        return _Use.CALLED
+    assigned = _assigned_names(parent) if parent is not None else None
+    if assigned is not None and assigned[1] is reference and not in_class:
+        # In a class body the assignment binds an attribute, which names cannot follow.
+        return _Use.NAMED
+    return _Use.OTHER
+
+
+Reference = Tuple[ast.expr, Optional[ast.AST], bool]
+"""A reference, its parent (None for a root), and whether it is in a class body's own code."""
+
+
+def _references(
+    roots: Sequence[ast.AST], bindings: WarningBindings, *, into_frames: bool
+) -> Iterator[Reference]:
+    """The largest expressions under ``roots`` that denote anything warnings-related.
+
+    ``warnings.simplefilter`` denotes nothing warnings-related, so it hides the
+    ``warnings`` inside it; ``warnings.warn`` is one reference, not two.
+    Without ``into_frames`` the walk stays in the roots' own frame.
+    """
+    pending: List[Tuple[ast.AST, Optional[ast.AST], bool]] = [
+        (root, None, False) for root in reversed(roots)
+    ]
+    while pending:
+        node, parent, in_class = pending.pop()
+        if (
+            isinstance(node, (ast.Name, ast.Attribute))
+            and not (isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load))
+            and not (isinstance(parent, ast.Attribute) and parent.value is node)
+            and bindings.denotation(node) is not None
+        ):
+            yield node, parent, in_class
+        if into_frames or not isinstance(node, _NESTED_SCOPES):
+            inner = isinstance(node, ast.ClassDef) or (
+                in_class
+                and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            )
+            children = reversed(list(ast.iter_child_nodes(node)))
+            pending.extend((child, node, inner) for child in children)
 
 
 def _own_nodes(statements: Sequence[ast.AST]) -> Iterator[ast.AST]:
@@ -176,25 +376,6 @@ def _own_nodes(statements: Sequence[ast.AST]) -> Iterator[ast.AST]:
         yield node
         if not isinstance(node, _NESTED_SCOPES):
             pending.extend(reversed(list(ast.iter_child_nodes(node))))
-
-
-def _is_warn(callee: ast.AST, names: FrozenSet[str], modules: FrozenSet[str]) -> bool:
-    if isinstance(callee, ast.Name):
-        return callee.id in names
-    return (
-        isinstance(callee, ast.Attribute)
-        and callee.attr == "warn"
-        and isinstance(callee.value, ast.Name)
-        and callee.value.id in modules
-    )
-
-
-def _recognized(callee: ast.AST, spellings: WarnSpellings) -> bool:
-    return _is_warn(callee, spellings.functions, spellings.modules)
-
-
-def _maybe_warn(callee: ast.AST, spellings: WarnSpellings) -> bool:
-    return _is_warn(callee, spellings.ambiguous, spellings.ambiguous)
 
 
 LevelArgument = Union[ast.keyword, int, None]
@@ -223,11 +404,43 @@ def _level(call: ast.Call) -> Optional[int]:
     return None
 
 
-def _names_a_frame_above(call: ast.Call, spellings: WarnSpellings) -> bool:
-    """Whether ``call`` is a ``warnings.warn`` whose warning may name a frame above its caller."""
-    if not (_recognized(call.func, spellings) or _maybe_warn(call.func, spellings)):
+def _warn_call(
+    reference: ast.AST, parent: Optional[ast.AST], bindings: WarningBindings
+) -> Optional[ast.Call]:
+    """The call ``reference`` makes when it is a direct call of ``warnings.warn``."""
+    if (
+        bindings.denotation(reference) is Denotation.WARN
+        and isinstance(parent, ast.Call)
+        and parent.func is reference
+    ):
+        return parent
+    return None
+
+
+def _escapes(
+    reference: ast.AST, parent: Optional[ast.AST], in_class: bool, bindings: WarningBindings
+) -> bool:
+    """Whether a reference may hand ``warnings.warn`` to code that names cannot follow."""
+    use = _use(reference, parent, in_class)
+    if use is _Use.NAMED:
         return False
-    return _level(call) != 1 or _unseen_arguments(call)
+    if use is _Use.CALLED:
+        # Calling warn or warn_explicit returns None; calling anything else may return anything.
+        return bindings.denotation(reference) not in (
+            Denotation.WARN,
+            Denotation.WARN_EXPLICIT,
+        )
+    if use is _Use.OTHER:
+        return True
+    raise AssertionError(use)
+
+
+def _proved_in_a_callee(
+    reference: ast.AST, parent: Optional[ast.AST], bindings: WarningBindings
+) -> bool:
+    """Whether a reference in a function's own code names that function's frame, whoever calls it."""
+    call = _warn_call(reference, parent, bindings)
+    return call is not None and _level(call) == 1 and not _unseen_arguments(call)
 
 
 def _unseen_arguments(call: ast.Call) -> bool:
@@ -237,7 +450,7 @@ def _unseen_arguments(call: ast.Call) -> bool:
 
 
 def _call_refusal(call: ast.Call) -> Optional[str]:
-    """Why a recognized ``warnings.warn`` call in the helper's own frame cannot be adjusted."""
+    """Why a ``warnings.warn`` call in the helper's own frame cannot be adjusted."""
     if _unseen_arguments(call):
         return "warnings.warn takes *args or **kwargs"
     if len(call.args) > _STACKLEVEL_POSITION + 2 or (
@@ -262,42 +475,49 @@ def _callee_name(callee: ast.AST) -> Optional[str]:
     return None
 
 
-def stacklevel_refusal(statements: Sequence[ast.AST], spellings: WarnSpellings) -> Optional[str]:
+def _reference_refusal(denotation: Optional[Denotation]) -> str:
+    if denotation is Denotation.UNKNOWN or denotation is None:
+        return "a name that may be the warnings module or warnings.warn is also bound to something else"
+    return f"{denotation.value} is used other than by calling warnings.warn"
+
+
+def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings) -> Optional[str]:
     """Why moving ``statements`` into a helper could change the frame a warning names, or None.
 
-    ``statements`` are a block, or a helper's body, in the module ``spellings``
-    describes. Every way of reaching ``warnings.warn`` in them must be a call in
-    their own frame with a literal stacklevel Towel can raise by one; no other
-    call may pass a ``stacklevel`` or reach a function of the module that counts
-    frames above itself; and at most one call may use stacklevel 1, which after
-    the move names the line of the helper call.
+    ``statements`` are a block, or a helper's body, in the module ``bindings``
+    describes. Every reference to the warnings module, ``warn``,
+    ``warn_explicit`` or a name that may be one of them must be a direct call
+    of ``warnings.warn`` in their own frame with a literal stacklevel Towel can
+    raise by one; no other call may pass a ``stacklevel``, reach a function of
+    the module that counts frames above itself, or run at all in a module where
+    ``warn`` escapes into values; and at most one call may use stacklevel 1,
+    which after the move names the line of the helper call.
     """
     own = {id(node) for node in _own_nodes(statements)}
-    adjusted_callees: Set[int] = set()
+    adjusted: Set[int] = set()
     at_level_one = 0
+    for reference, parent, _ in _references(statements, bindings, into_frames=True):
+        call = _warn_call(reference, parent, bindings)
+        if call is None:
+            return _reference_refusal(bindings.denotation(reference))
+        if id(call) not in own:
+            return "warnings.warn is called in a nested function, lambda or comprehension"
+        refusal = _call_refusal(call)
+        if refusal is not None:
+            return refusal
+        adjusted.add(id(call))
+        at_level_one += _level(call) == 1
     for node in _all_nodes(statements):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or id(node) in adjusted:
             continue
-        if _maybe_warn(node.func, spellings):
-            return "a name that may be warnings.warn is also bound to something else"
-        if _recognized(node.func, spellings):
-            if id(node) not in own:
-                return "warnings.warn is called in a nested function, lambda or comprehension"
-            refusal = _call_refusal(node)
-            if refusal is not None:
-                return refusal
-            adjusted_callees.add(id(node.func))
-            at_level_one += _level(node) == 1
-            continue
+        if bindings.escapes:
+            return (
+                "warnings.warn reaches a value elsewhere in the module, and any call may reach it"
+            )
         if any(k.arg == "stacklevel" for k in node.keywords):
             return "a call passes a stacklevel Towel cannot adjust"
-        if _callee_name(node.func) in spellings.frame_counting:
+        if _callee_name(node.func) in bindings.frame_counting:
             return "a function the code calls warns about a frame above it"
-    for node in _all_nodes(statements):
-        if (_recognized(node, spellings) or _maybe_warn(node, spellings)) and id(
-            node
-        ) not in adjusted_callees:
-            return "warnings.warn is used other than by calling it"
     if at_level_one > 1:
         return "two warnings at stacklevel 1 would name the same line"
     return None
@@ -312,48 +532,50 @@ def moves_unadjustable_stacklevel(
     analyzer: "ScopeAnalyzer", function: FunctionNode, nodes: Sequence[ast.stmt]
 ) -> bool:
     """The block guard: whether a block's warnings could not keep their frames in a helper."""
-    return stacklevel_refusal(nodes, warn_spellings(analyzer.analyzed_tree)) is not None
+    return stacklevel_refusal(nodes, warning_bindings(analyzer.analyzed_tree)) is not None
 
 
-def holds_warnings(statements: Sequence[ast.AST], spellings: WarnSpellings) -> bool:
-    """Whether ``statements`` reach ``warnings.warn`` by any name the module may bind to it."""
-    return any(
-        _recognized(node, spellings) or _maybe_warn(node, spellings)
-        for node in _all_nodes(statements)
-    )
+def holds_warnings(statements: Sequence[ast.AST], bindings: WarningBindings) -> bool:
+    """Whether ``statements`` refer to the warnings module or its functions, or may."""
+    return any(True for _ in _references(statements, bindings, into_frames=True))
 
 
-def at_level_one(statements: Sequence[ast.AST], spellings: WarnSpellings) -> bool:
+def _own_warn_calls(statements: Sequence[ast.AST], bindings: WarningBindings) -> Iterator[ast.Call]:
+    for reference, parent, _ in _references(statements, bindings, into_frames=False):
+        call = _warn_call(reference, parent, bindings)
+        if call is not None:
+            yield call
+
+
+def at_level_one(statements: Sequence[ast.AST], bindings: WarningBindings) -> bool:
     """Whether ``statements`` call ``warnings.warn`` at stacklevel 1 in their own frame."""
-    return any(
-        _recognized(call.func, spellings) and _level(call) == 1 for call in _own_calls(statements)
-    )
+    return any(_level(call) == 1 for call in _own_warn_calls(statements, bindings))
 
 
-def site_refusal(call_site: ast.AST, spellings: WarnSpellings) -> Optional[str]:
+def site_refusal(call_site: ast.AST, bindings: WarningBindings) -> Optional[str]:
     """Why the code written at a call site could change the frame a warning names, or None.
 
     Its arguments run before the helper, in the original frame, except a
-    lambda the helper calls, which runs below the helper's frame.
+    lambda the helper calls, which runs below the helper's frame. Passing the
+    warnings module or one of its functions to the helper is never proved.
     """
-    if holds_warnings([call_site], spellings):
-        return "warnings.warn would be passed to the helper"
+    if holds_warnings([call_site], bindings):
+        return "the warnings module or one of its functions would be passed to the helper"
     deferred = [node.body for node in ast.walk(call_site) if isinstance(node, ast.Lambda)]
-    return stacklevel_refusal(deferred, spellings)
+    return stacklevel_refusal(deferred, bindings)
 
 
-def with_kept_warning_frames(helper: ast.FunctionDef, spellings: WarnSpellings) -> ast.FunctionDef:
+def with_kept_warning_frames(helper: ast.FunctionDef, bindings: WarningBindings) -> ast.FunctionDef:
     """A copy of ``helper`` whose own ``warnings.warn`` calls each pass one more stacklevel.
 
     Refuses (``UnadjustableStacklevel``) a helper ``stacklevel_refusal`` refuses.
     """
-    refusal = stacklevel_refusal(helper.body, spellings)
+    refusal = stacklevel_refusal(helper.body, bindings)
     if refusal is not None:
         raise UnadjustableStacklevel(refusal)
     adjusted = copy.deepcopy(helper)
-    for call in list(_own_calls(adjusted.body)):
-        if _recognized(call.func, spellings):
-            _add_a_frame(call)
+    for call in list(_own_warn_calls(adjusted.body, bindings)):
+        _add_a_frame(call)
     return adjusted
 
 

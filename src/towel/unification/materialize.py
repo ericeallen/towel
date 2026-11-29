@@ -111,12 +111,12 @@ from .placement import HelperPlacement, _HelperNaming, method_helper_position
 from .statement_facts import bindings_of, loaded_names
 from .warning_frames import (
     UnadjustableStacklevel,
-    WarnSpellings,
+    WarningBindings,
     at_level_one,
     holds_warnings,
     site_refusal,
     stacklevel_refusal,
-    warn_spellings,
+    warning_bindings,
     with_kept_warning_frames,
 )
 
@@ -429,11 +429,11 @@ class Materialization(
         """
         reused = proposal.reused_function
         helper_path = proposal.file_path if reused is None else reused.file_path
-        spellings = self._warn_spellings(helper_path)
+        bindings = self._warning_bindings(helper_path)
         site_paths = [r.file_path or proposal.file_path for r in proposal.replacements]
         # The moved code was written in the sites' modules, and the helper
         # lives in another's: whichever names it by, it must pass in each.
-        modules = [spellings, *map(self._warn_spellings, site_paths)]
+        modules = [bindings, *map(self._warning_bindings, site_paths)]
         body = proposal.extracted_function.body
         refusal = next(
             (found for module in modules if (found := stacklevel_refusal(body, module))),
@@ -442,7 +442,7 @@ class Materialization(
             (
                 found
                 for replacement, path in zip(proposal.replacements, site_paths)
-                if (found := site_refusal(replacement.node, self._warn_spellings(path)))
+                if (found := site_refusal(replacement.node, self._warning_bindings(path)))
             ),
             None,
         )
@@ -454,17 +454,17 @@ class Materialization(
             raise UnadjustableStacklevel("an existing function's stacklevel serves its own callers")
         if any(path != proposal.file_path for path in site_paths):
             raise UnadjustableStacklevel("the helper would be in another module than its warning")
-        if at_level_one(body, spellings) and not all(
+        if at_level_one(body, bindings) and not all(
             self._has_its_lines(replacement, proposal.file_path)
             for replacement in proposal.replacements
         ):
             raise UnadjustableStacklevel("a stacklevel 1 warning would share its call's line")
         proposal.extracted_function = with_kept_warning_frames(
-            proposal.extracted_function, spellings
+            proposal.extracted_function, bindings
         )
 
-    def _warn_spellings(self, file_path: str) -> WarnSpellings:
-        return warn_spellings(self._parse_source("".join(self._source_lines(file_path))))
+    def _warning_bindings(self, file_path: str) -> WarningBindings:
+        return warning_bindings(self._parse_source("".join(self._source_lines(file_path))))
 
     def _has_its_lines(self, replacement: Replacement, default_path: str) -> bool:
         """Whether the call replacing a block will stand on lines holding no other statement."""
