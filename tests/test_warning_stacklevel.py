@@ -42,7 +42,12 @@ import pytest
 
 from tests.compiler_golden_profiles import lifetime_refusal_profile
 from towel.unification.refactor_engine import UnificationRefactorEngine
-from towel.unification.warning_frames import site_refusal, stacklevel_refusal, warning_bindings
+from towel.unification.warning_frames import (
+    Denotation,
+    site_refusal,
+    stacklevel_refusal,
+    warning_bindings,
+)
 
 _modules = itertools.count()
 
@@ -732,6 +737,59 @@ def test_a_callee_skipping_frames_by_file_at_the_default_level_is_refused(
     if sys.version_info >= (3, 12):
         _assert_same_frames(tmp_path, outcome)
     _assert_left_in_place(outcome)
+
+
+# --- Names bound outside the module's own code -----------------------------------
+
+
+def test_a_builtin_shadowed_by_warn_in_one_function_stays_the_builtin_elsewhere(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``print = warnings.warn`` in one function leaves ``print`` the builtin in the others.
+
+    Taking the local binding for the only one would rewrite ``print('first')``
+    to ``print('first', stacklevel=2)``, which raises TypeError.
+    """
+    header = (
+        "import warnings\n\n\ndef unrelated():\n"
+        "    print = warnings.warn\n    print('unrelated', stacklevel=2)\n"
+    )
+    outcome = _refactored(tmp_path, _pair(lambda m: f"print({m!r})", header=header), caplog)
+    for path in (tmp_path / "original.py", outcome.path):
+        module = _load(path)
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            assert (module.first(1), module.second(1)) == (5, 5), outcome.after
+        assert printed.getvalue() == "first is deprecated\nsecond is deprecated\n"
+    others = [node for node in ast.parse(outcome.after).body if not _is_function(node, "unrelated")]
+    assert not any("stacklevel" in ast.unparse(node) for node in others), outcome.after
+
+
+def _is_function(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.FunctionDef) and node.name == name
+
+
+@pytest.mark.parametrize("name", ["print", "format", "__file__"])
+def test_a_name_bound_before_the_module_runs_may_be_that_binding(name: str) -> None:
+    """Builtins and the module's own globals are bindings no statement of the module shows."""
+    bindings = warning_bindings(
+        ast.parse(f"import warnings\n\n\ndef unrelated():\n    {name} = warnings.warn\n")
+    )
+    assert bindings.names.get(name) is Denotation.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "name", ["simplefilter", "filterwarnings", "catch_warnings", "showwarning", "formatwarning"]
+)
+def test_a_star_import_of_warnings_binds_its_frame_free_names(name: str) -> None:
+    """``from warnings import *`` binds ``simplefilter``, so a local ``simplefilter = warn``
+    does not make every ``simplefilter`` call ``warn``."""
+    bindings = warning_bindings(
+        ast.parse(
+            "from warnings import *\nimport warnings\n\n\n"
+            f"def unrelated():\n    {name} = warnings.warn\n"
+        )
+    )
+    assert bindings.names.get(name) is Denotation.UNKNOWN
 
 
 # --- Callees reached through another name ---------------------------------------

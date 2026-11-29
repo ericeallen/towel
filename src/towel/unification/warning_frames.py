@@ -38,6 +38,7 @@ argument on the interpreter it runs on.
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 from dataclasses import dataclass, field
 import enum
@@ -136,6 +137,17 @@ Every other attribute (``deprecated`` and ``_deprecated`` count frames, and
 ``__dict__`` holds ``warn``) is treated as possibly ``warn``.
 """
 
+_BOUND_BEFORE_THE_MODULE_RUNS = frozenset(dir(builtins)) | frozenset(
+    {"__annotations__", "__builtins__", "__cached__", "__file__", "__path__"}
+)
+"""Names a module can read that no statement of it binds: builtins and the globals import sets.
+
+The resolver joins a name's bindings across every scope, which can only add
+doubt, so it is sound as long as it sees every binding; these are the ones
+the module's code does not show. A name bound locally in one function to
+``warn`` is still the builtin (or the import-set global) in another.
+"""
+
 _WARN_FUNCTIONS: Mapping[str, Denotation] = MappingProxyType(
     {"warn": Denotation.WARN, "warn_explicit": Denotation.WARN_EXPLICIT}
 )
@@ -163,7 +175,8 @@ class WarningBindings:
     ``names`` maps each name the module binds (by import, import-as,
     from-import, or assignment to the name in any scope) to the warnings
     module, ``warn`` or ``warn_explicit`` to what it denotes; a name also bound
-    to anything else, or to something unknown, is ``UNKNOWN``. ``escapes`` says
+    to anything else (a builtin of that name included), or to something
+    unknown, is ``UNKNOWN``. ``escapes`` says
     one of them reaches something other than a name (an argument, an attribute,
     a container, a return value), where any code could reach it.
     ``frame_counting`` names the module's functions whose own code may name a
@@ -221,6 +234,8 @@ def _import_sources(
                 yield "warn", Denotation.WARN
                 yield "warn_explicit", Denotation.WARN_EXPLICIT
                 yield "deprecated", Denotation.UNKNOWN
+                # And simplefilter and the rest: a binding to something other than warn.
+                yield from ((name, None) for name in sorted(_FRAME_FREE_ATTRIBUTES))
             continue
         bound = alias.asname or alias.name
         if not from_warnings or alias.name in _FRAME_FREE_ATTRIBUTES:
@@ -276,9 +291,9 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
         if id(node) not in tracked_targets:
             for name in _names_bound_by(node):
                 sources.setdefault(name, []).append(None)
-    if other_star_import:
-        # A star import may rebind any name.
-        for found in sources.values():
+    for name, found in sources.items():
+        if other_star_import or name in _BOUND_BEFORE_THE_MODULE_RUNS:
+            # A star import may rebind any name; a builtin is bound before any statement runs.
             found.append(None)
     names: Dict[str, Denotation] = {}
     while True:
