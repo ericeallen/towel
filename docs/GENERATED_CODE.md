@@ -347,10 +347,11 @@ variable the block created. Relaxed mode writes none of this.
 output, exceptions and order of side effects. This holds for programs that do
 not use reflection or self-instrumentation, including through code they call.
 Examples include reading frames, source or line numbers with `inspect.stack()`,
-attributing a warning to a caller with `warnings.warn(..., stacklevel=...)`,
 logging the caller with `%(funcName)s` and rewriting functions as pytest does
-when it rewrites assertions. Mark functions that depend on these behaviors with
-`# towel: no-extract`.
+when it rewrites assertions. A `warnings.warn` call Towel moves into a helper
+still names the caller its `stacklevel` names, but a warning that code elsewhere
+issues for its caller may name the helper. Mark functions that depend on these
+behaviors with `# towel: no-extract`.
 
 In relaxed mode, the default, the program must tolerate changes in when Python
 frees objects it no longer uses. Attribute reads, indexing, comparisons,

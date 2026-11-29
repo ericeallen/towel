@@ -537,6 +537,10 @@ TRANSFORMED = (
     # Gemini review of 2026-10-31: the statement after a semicolon on the
     # block's last line reads c, so the helper returns it.
     "rgm_orphan_semicolon_after_block_in_same_named_methods",
+    # Since 2.0.2 a moved warnings.warn passes one more stacklevel, so each
+    # warning names the frame it named before and keeps a location of its own.
+    "r84_warn_stacklevel",
+    "r129_warning_registry_dedup",
     # Twins that differ in an expression over their loop variable
     # (``total += i`` against ``total += i * 2``) pass it as a function of
     # that variable since 2.0, so their whole bodies unify and move under a
@@ -552,6 +556,7 @@ TRANSFORMED = (
 # explicitly; no known defect or lifetime assertion becomes a skip.
 UNCERTIFIED_OWNERSHIP_REFUSALS = frozenset(
     {
+        "r84_warn_stacklevel",
         "h39_augassign_after_block",
         "h51_semicolons",
         "h52_del_after_block",
@@ -688,7 +693,6 @@ UNCERTIFIED_REFLECTION_REFUSALS = frozenset(
         "r7d_instrumenting_enclosing_function",
         "r7d_instrumenting_function_decorator",
         "r7d_metaclass_recompiles_methods",
-        "r84_warn_stacklevel",
         "r9dc_stacked_decoration_by_hand",
     }
 )
@@ -712,7 +716,6 @@ REFLECTION_CASES: Dict[str, str] = {
     "p15_class_decorator_rebuilds_namespace": "a decorator drops helpers from a rebuilt namespace",
     "p16_class_decorator_wraps_every_function": "a decorator wraps scanned class members",
     "p17_decorated_base_rebuilds_namespace": "a decorator rebuilds an ancestor's namespace",
-    "r84_warn_stacklevel": "warning locations depend on the call stack",
     "r106_dir_reads_the_frame": "dir() observes the local namespace",
     "r123_direct_eval_after_block": "eval() reads the local namespace",
     "r124_eval_alias_reads_preblock_name": "an eval alias reads the local namespace",
@@ -720,7 +723,6 @@ REFLECTION_CASES: Dict[str, str] = {
     "r126_locals_in_nested_scope": "nested functions inspect local namespaces",
     "r127_eval_alias_partial_block": "an eval alias observes moved bindings",
     "r128_warn_stacklevel_via_alias": "warning aliases observe the call stack",
-    "r129_warning_registry_dedup": "warning deduplication depends on source locations",
     "r145_getframe_assigned_alias": "an aliased frame reader observes moved bindings",
     "r146_module_function_reads_caller_frame": "a function inspects its caller's frame",
     "r159_frame_handle_before_a_nested_block": "a retained frame observes moved bindings",

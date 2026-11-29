@@ -10,6 +10,17 @@ release numbers; see the
 
 ## [Unreleased]
 
+### Fixed
+
+- A `warnings.warn` call that Towel moves into a helper keeps naming the caller
+  its `stacklevel` names: Towel raises the literal by one, and writes
+  `stacklevel=2` where the call gave none. A block whose stacklevel it cannot
+  keep that way (a computed level, a call in a lambda or nested function, a
+  call that passes `stacklevel` on, a same-module callee that warns for its
+  caller, a helper in another module or an existing function) is left alone
+  with the new reason `unadjustable_stacklevel`. The corpus pins for
+  jsonschema, beautifulsoup4 and pluggy are gone.
+
 ### Validation
 
 - Every ecosystem corpus row now names a full commit: the harness refuses a

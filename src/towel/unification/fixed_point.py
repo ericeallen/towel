@@ -117,6 +117,7 @@ from .annotation_wiring import UNTYPED_REMEDY
 from .materialize import Materialization
 from .rehearing import exact_candidate_key, execution_context
 from .helper_merging import merge_module_helpers
+from .warning_frames import UnadjustableStacklevel
 from .rebinding import rebinding_scope
 
 
@@ -137,6 +138,7 @@ DeclineReason = Union[
         "could not be rendered",
         "unprofitable helper",
         "repeated_statement_group",
+        "unadjustable_stacklevel",
         "changed nothing",
     ],
     Untypeable,
@@ -815,6 +817,11 @@ class FixedPointDrivers(Materialization):
         """
         if isinstance(error, RepeatedStatementGroup):
             self._decline(proposal, "repeated_statement_group")
+            return
+        if isinstance(error, UnadjustableStacklevel):
+            self._decline(proposal, "unadjustable_stacklevel")
+            if debugging(REJECTIONS):
+                REJECTIONS.debug("UNADJUSTABLE STACKLEVEL: %s :: %s", proposal.description, error)
             return
         if isinstance(error, UnprofitableHelper):
             self._decline(proposal, "unprofitable helper")

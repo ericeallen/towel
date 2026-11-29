@@ -68,6 +68,15 @@ _REPEATED_STATEMENT_GROUP = _says(
     "This helper would bundle independent repetitions of the same operation."
 )
 
+_UNADJUSTABLE_STACKLEVEL = _says(
+    "A warnings.warn call in the block names a frame by its stacklevel, and Towel keeps that"
+    " frame only by raising a literal stacklevel of 1 or more by one in a new helper of the same"
+    " module: here the stacklevel is computed, the call is in a lambda, comprehension or nested"
+    " function, the block calls code that passes or counts a stacklevel of its own, or the"
+    " helper would be an existing function or in another module.",
+    "Write the stacklevel as a number where you can.",
+)
+
 PAIR_REASONS: Mapping[RejectReason, Explanation] = {
     RejectReason.RESOURCE_LIFETIME_UNPROVEN: _says(
         "This block creates or weakly references a resource that later code may depend on,"
@@ -338,6 +347,7 @@ PAIR_REASONS: Mapping[RejectReason, Explanation] = {
         " were compiled in another function or module, such as arithmetic on float literals or"
         " a one-byte bytes literal."
     ),
+    RejectReason.UNADJUSTABLE_STACKLEVEL: _UNADJUSTABLE_STACKLEVEL,
     RejectReason.UNIFICATION_FAILED: _says(
         "The blocks differ in something a parameter cannot stand for, such as an operator or"
         " variable bindings that do not correspond, or need more parameters than"
@@ -506,6 +516,7 @@ PROPOSAL_REASONS: Mapping[str, Explanation] = {
     "could not be rendered": _says("Towel could not write the helper or one of its calls."),
     "repeated_statement_group": _REPEATED_STATEMENT_GROUP,
     "unprofitable helper": _UNPROFITABLE,
+    "unadjustable_stacklevel": _UNADJUSTABLE_STACKLEVEL,
     "changed nothing": _says("Applying it would have left the code exactly as it was."),
 }
 """Why a proposal was built and then not applied, for every string ``DeclineReason``."""

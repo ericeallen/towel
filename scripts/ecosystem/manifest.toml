@@ -284,8 +284,6 @@ deps = [
     "pytest-benchmark",
 ]
 pythonpath = "src"
-expect_broken = "frame-relative: _verify_all_args_are_provided warns with stacklevel through the extracted helper"
-known_failures = ["testing/test_details.py::test_not_all_arguments_warning_points_at_the_caller"]
 
 [[project]]
 name = "cachetools"
@@ -832,8 +830,6 @@ deps = [
     "jsonpath-ng",
     "virtue",
 ]
-expect_broken = "frame-relative: warnings.warn stacklevel in __getattr__ attributes deprecation warnings to an extracted helper's caller; tests assert the warning's filename"
-known_failures = ["jsonschema/tests/test_deprecations.py::TestDeprecations::test_RefResolutionError", "jsonschema/tests/test_deprecations.py::TestDeprecations::test_RefResolver"]
 
 [[project]]
 name = "virtualenv"
@@ -2139,8 +2135,6 @@ deps = [
     "soupsieve>=2.6",
     "typing_extensions>=4.0.0",
 ]
-expect_broken = "frame-relative: warnings.warn stacklevel attributes deprecation and markup warnings to an extracted helper caller; tests inspect the warning source filename"
-known_failures = ["bs4/tests/test_filter.py::TestSoupStrainer::test_constructor_string_deprecated_text_argument", "bs4/tests/test_filter.py::TestSoupStrainer::test_search_tag_deprecated", "bs4/tests/test_filter.py::TestSoupStrainer::test_search_deprecated", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.html]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.htm]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.HTML]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.txt]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.xhtml]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[markup.xml]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[/home/user/file.txt]", "bs4/tests/test_soup.py::TestWarnings::test_resembles_filename_warning[c:\\\\user\\\\file.html\\\\\\\\server\\\\share\\\\path\\\\file.XhTml]", "bs4/tests/test_soup.py::TestWarnings::test_url_warning_with_bytes_url", "bs4/tests/test_soup.py::TestWarnings::test_url_warning_with_unicode_url"]
 
 [[project]]
 name = "mkdocs"

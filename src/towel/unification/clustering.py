@@ -95,6 +95,7 @@ from .semantic_safety import (
     needs_class_body,
     unbinds_external_name,
 )
+from .warning_frames import moves_unadjustable_stacklevel
 from .splicing import BlockColumns
 from .expression_sites import (
     ExpressionSite,
@@ -721,6 +722,7 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
             captured_comprehension_changes_enclosing_cell,
             block_requires_original_frame,
             frame_read_outside_block,
+            moves_unadjustable_stacklevel,
         ):
             if self._block_rejected(frame_guard, cand_nodes, fn, analyzer, site=site):
                 return None

@@ -81,10 +81,11 @@ To leave a whole file or directory alone, pass `--exclude NAME`
 output, exceptions and order of side effects. This holds for programs that do
 not use reflection or self-instrumentation, including through code they call.
 Examples include reading frames, source or line numbers with `inspect.stack()`,
-attributing a warning to a caller with `warnings.warn(..., stacklevel=...)`,
 logging the caller with `%(funcName)s` and rewriting functions as pytest does
-when it rewrites assertions. Mark functions that depend on these behaviors with
-`# towel: no-extract`.
+when it rewrites assertions. A `warnings.warn` call Towel moves into a helper
+still names the caller its `stacklevel` names, but a warning that code elsewhere
+issues for its caller may name the helper. Mark functions that depend on these
+behaviors with `# towel: no-extract`.
 
 In relaxed mode, the default, the program must tolerate changes in when Python
 frees objects it no longer uses. Attribute reads, indexing, comparisons,
@@ -101,16 +102,40 @@ program meeting these conditions is a bug.
 Towel does not look for reflection or self-instrumentation, so it is up to you
 to protect code that uses them:
 
-- **Reflection**: `inspect.stack()`, `sys._getframe()`,
-  `warnings.warn(..., stacklevel=...)` (a helper adds a frame, so the warning
-  names a different file and line), `locals()`, reading a function's source,
-  bytecode or `__qualname__`, or listing a module's names (a new helper is a
-  new name).
+- **Reflection**: `inspect.stack()`, `sys._getframe()`, a `stacklevel` that
+  code Towel does not move uses to name its caller (see [Warnings](#warnings)),
+  `locals()`, reading a function's source, bytecode or `__qualname__`, or
+  listing a module's names (a new helper is a new name).
 - **Self-instrumentation** includes typeguard, numba, inline-snapshot and
   pytest's assertion rewriting. Pytest normally rewrites test files. An
   ordinary module under `src/` can be refactored even if pytest tests it.
   Use `--exclude tests` to skip the test directory, or put
   `# towel: no-extract` on the `def` line of a function in a rewritten module.
+
+### Warnings
+
+`warnings.warn(..., stacklevel=N)` names the frame `N` levels above the call.
+When Towel moves such a call into a helper, the helper adds one frame, so Towel
+writes `stacklevel=N + 1` (and `stacklevel=2` for a call that gives none). The
+warning then names the same caller as before; at the default level it names the
+original function, at the line of its helper call. Towel does this only where
+that is certain:
+
+- the call is `warnings.warn`, imported by `import warnings` or
+  `from warnings import warn` under a name the module binds to nothing else;
+- the stacklevel is a whole-number literal of 1 or more, not a variable, an
+  expression or `**kwargs`, and the call passes no `skip_file_prefixes`;
+- the call runs in the block itself, not in a lambda, comprehension or nested
+  function;
+- the helper is new and in the same module as every block it replaces;
+- a block holds at most one warning at the default level, and stands on lines
+  of its own.
+
+Otherwise Towel leaves the block alone (`unadjustable_stacklevel`). So it does a
+block that passes `stacklevel` to any other call, or calls a function of the
+same module whose own warning names a frame above it. A function in another
+module that warns for its caller, or a longer chain of calls, can still name the
+helper once the call to it moves: mark such code with `# towel: no-extract`.
 
 ## What Towel leaves alone
 

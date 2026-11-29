@@ -225,6 +225,7 @@ For `unproven_import`, see [import refusals and their remedies](design/CROSS_MOD
 | `trivial_forwarding_helper` | The helper would only forward calls, raise, rename or unpack values, or call earlier helpers; it would share no new logic. |  |
 | `trivial_return_blocks` | The helper would compute nothing: it would return what it was given. |  |
 | `truth_test_repeated` | With --strict: the expression decides an if or while at one place and gives a value at another, and one helper cannot serve both: returning the value would test a value's truth twice at the first place. | Without --strict the expression is extracted. |
+| `unadjustable_stacklevel` | A warnings.warn call in the block names a frame by its stacklevel, and Towel keeps that frame only by raising a literal stacklevel of 1 or more by one in a new helper of the same module: here the stacklevel is computed, the call is in a lambda, comprehension or nested function, the block calls code that passes or counts a stacklevel of its own, or the helper would be an existing function or in another module. | Write the stacklevel as a number where you can. |
 | `unbinds_external_name` | The block deletes (with del or except ... as) a variable assigned before it. |  |
 | `undefined_names_in_call` | The call replacing the block would use a name that does not exist where the call stands. |  |
 | `unification_failed` | The blocks differ in something a parameter cannot stand for, such as an operator or variable bindings that do not correspond, or need more parameters than --max-parameters allows. | If the blocks need more parameters, raise --max-parameters. |
@@ -255,6 +256,7 @@ For `unproven_import`, see [import refusals and their remedies](design/CROSS_MOD
 | `repeated_statement_group` | This helper would bundle independent repetitions of the same operation. |  |
 | `the configured Ruff check failed or introduced diagnostics` | The project's Ruff check failed on the changed file, or reported something new there. |  |
 | `the formatter changed its code or failed` | The project's formatter failed on the changed code, or changed more than its layout. | Pass --no-format to leave the generated code unformatted. |
+| `unadjustable_stacklevel` | A warnings.warn call in the block names a frame by its stacklevel, and Towel keeps that frame only by raising a literal stacklevel of 1 or more by one in a new helper of the same module: here the stacklevel is computed, the call is in a lambda, comprehension or nested function, the block calls code that passes or counts a stacklevel of its own, or the helper would be an existing function or in another module. | Write the stacklevel as a number where you can. |
 | `unprofitable helper` | The shared code does not repay the helper: the helper and the calls that replace the blocks would not be smaller than the blocks themselves (counted in syntax, not lines). |  |
 | `would be the one unannotated function of its module` | No annotated signature of the helper type-checks, and an unannotated one would be the only unannotated function of a fully annotated module. | To proceed without type verification, use --no-types. |
 

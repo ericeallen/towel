@@ -109,6 +109,16 @@ from .annotation_wiring import HelperAnnotationWiring, UNTYPED_REMEDY
 from .insertion import InsertionPoints
 from .placement import HelperPlacement, _HelperNaming, method_helper_position
 from .statement_facts import bindings_of, loaded_names
+from .warning_frames import (
+    UnadjustableStacklevel,
+    WarnSpellings,
+    at_level_one,
+    holds_warnings,
+    site_refusal,
+    stacklevel_refusal,
+    warn_spellings,
+    with_kept_warning_frames,
+)
 
 
 def _padded(
@@ -374,6 +384,7 @@ class Materialization(
             proposal.reused_function is not None or proposal.insert_into_function is not None
         ):
             raise RefactoringError("Type declarations require a fresh module or class helper")
+        self._keep_warning_frames(proposal)
         helper = self._prepare_helper_interface(proposal)
         if self.skip_trivial_helpers and proposal.reused_function is None:
             refusal = helper_rejection(
@@ -406,6 +417,66 @@ class Materialization(
         else:
             self._verify_helper_call_arity(modified_files, naming.final_name, proposal.method_kind)
         return modified_files
+
+    def _keep_warning_frames(self, proposal: RefactoringProposal) -> None:
+        """Give each moved ``warnings.warn`` one more stacklevel, or refuse the move.
+
+        The helper's warnings then name the frames they named before
+        (``warning_frames``). That needs a new helper in the module of every
+        call site, and, for a warning at stacklevel 1, which then names the
+        line of its helper call, call sites with their lines to themselves.
+        ``proposal`` is the rendering's own copy (``_attempt``).
+        """
+        reused = proposal.reused_function
+        helper_path = proposal.file_path if reused is None else reused.file_path
+        spellings = self._warn_spellings(helper_path)
+        site_paths = [r.file_path or proposal.file_path for r in proposal.replacements]
+        # The moved code was written in the sites' modules, and the helper
+        # lives in another's: whichever names it by, it must pass in each.
+        modules = [spellings, *map(self._warn_spellings, site_paths)]
+        body = proposal.extracted_function.body
+        refusal = next(
+            (found for module in modules if (found := stacklevel_refusal(body, module))),
+            None,
+        ) or next(
+            (
+                found
+                for replacement, path in zip(proposal.replacements, site_paths)
+                if (found := site_refusal(replacement.node, self._warn_spellings(path)))
+            ),
+            None,
+        )
+        if refusal is not None:
+            raise UnadjustableStacklevel(refusal)
+        if not any(holds_warnings(body, module) for module in modules):
+            return
+        if reused is not None:
+            raise UnadjustableStacklevel("an existing function's stacklevel serves its own callers")
+        if any(path != proposal.file_path for path in site_paths):
+            raise UnadjustableStacklevel("the helper would be in another module than its warning")
+        if at_level_one(body, spellings) and not all(
+            self._has_its_lines(replacement, proposal.file_path)
+            for replacement in proposal.replacements
+        ):
+            raise UnadjustableStacklevel("a stacklevel 1 warning would share its call's line")
+        proposal.extracted_function = with_kept_warning_frames(
+            proposal.extracted_function, spellings
+        )
+
+    def _warn_spellings(self, file_path: str) -> WarnSpellings:
+        return warn_spellings(self._parse_source("".join(self._source_lines(file_path))))
+
+    def _has_its_lines(self, replacement: Replacement, default_path: str) -> bool:
+        """Whether the call replacing a block will stand on lines holding no other statement."""
+        if replacement.expression is not None:
+            return False
+        if replacement.columns is None:
+            return True
+        lines = self._source_lines(replacement.file_path or default_path)
+        first, last = replacement.line_range
+        before = lines[first - 1].encode("utf-8")[: replacement.columns.start]
+        after = lines[last - 1].encode("utf-8")[replacement.columns.end :].strip()
+        return not before.strip() and (not after or after.startswith(b"#"))
 
     def _require_early_reused_helper(self, proposal: RefactoringProposal) -> None:
         """An existing shared helper must precede operations that could request it early.

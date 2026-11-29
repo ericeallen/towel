@@ -83,6 +83,7 @@ from .block_comments import (
     merge_comments,
 )
 from .builtins import BUILTIN_NAMES, CALL_ARGUMENT_BUILTINS
+from .warning_frames import moves_unadjustable_stacklevel
 from .semantic_safety import (
     captured_comprehension_changes_enclosing_cell,
     call_site_names,
@@ -994,6 +995,11 @@ class PairEvaluation(
                 site=site,
             ):
                 self._debug_reject(RejectReason.FRAME_READ_IN_FUNCTION, pair)
+                return None
+            if self._block_rejected(
+                moves_unadjustable_stacklevel, nodes, function, analyzer, site=site
+            ):
+                self._debug_reject(RejectReason.UNADJUSTABLE_STACKLEVEL, pair)
                 return None
             if self._block_rejected(
                 created_object_escapes,

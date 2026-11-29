@@ -135,7 +135,7 @@ def make_other_record(
 ```
 
 The comment goes after the colon that ends the signature, on that line. You can add a space and
-a reason, as in `# towel: no-extract — uses stacklevel=2`. Towel warns about
+a reason, as in `# towel: no-extract — reads its caller's frame`. Towel warns about
 a malformed or misplaced `# towel:` directive. Towel then leaves the definition, its decorators and its
 body exactly as they are: it extracts nothing from it, inserts no helper into
 it and never calls it in place of other code. Its line number can still

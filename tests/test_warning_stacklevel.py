@@ -1,0 +1,533 @@
+# Copyright 2025-2026 Eric Allen
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A ``warnings.warn`` moved into a helper still names the frame it named before.
+
+The helper adds one frame, so Towel raises the call's literal ``stacklevel`` by
+one; where it cannot prove that keeps the frame, it leaves the block alone.
+Each case runs the module before and after and compares which frame every
+warning names, as a test asserting ``w.filename == __file__`` would.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+from dataclasses import dataclass
+import importlib.util
+import io
+import itertools
+import logging
+from pathlib import Path
+import shutil
+import sys
+import textwrap
+from types import ModuleType
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
+import warnings
+
+import pytest
+
+from tests.compiler_golden_profiles import lifetime_refusal_profile
+from towel.unification.refactor_engine import UnificationRefactorEngine
+
+_modules = itertools.count()
+
+
+def _body(warn_line: str, *, prefix: str = "", returned: str = "total") -> str:
+    """A function body long enough to extract, with ``warn_line`` second."""
+    return textwrap.indent(
+        f"{prefix}total = value + 1\n{warn_line}\ntotal = total * 2\ntotal = total - 3\n"
+        f"total = total * 5\nreturn {returned}\n",
+        "    ",
+    )
+
+
+def _pair(warn: Callable[[str], str], header: str = "import warnings\n", **body: str) -> str:
+    """A module whose ``first`` and ``second`` differ only in their warning's message."""
+    return (
+        f"{header}\n\n"
+        f"def first(value):\n{_body(warn('first is deprecated'), **body)}\n\n"
+        f"def second(value):\n{_body(warn('second is deprecated'), **body)}"
+    )
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    before: str
+    after: str
+    path: Path
+    reasons: Tuple[str, ...]
+
+    @property
+    def changed(self) -> bool:
+        return self.before != self.after
+
+
+def _refactored(
+    tmp_path: Path,
+    source: str,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    strict: bool = False,
+    others: Optional[Dict[str, str]] = None,
+) -> _Outcome:
+    """Refactor ``pkg/lib.py`` holding ``source``, beside ``others`` (with --cross-module if any)."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    path = package / "lib.py"
+    path.write_text(source)
+    for name, text in (others or {}).items():
+        (package / name).write_text(text)
+    shutil.copy(path, tmp_path / "original.py")
+    engine = UnificationRefactorEngine(
+        min_lines=3,
+        skip_trivial_helpers=False,
+        strict=strict,
+        cross_module_helpers=bool(others),
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="towel.rejections"),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        engine.refactor_directory_to_fixed_point(str(package), str(package), progress="none")
+    reasons = tuple(
+        record.getMessage()[len("REJECT[") :].split("]")[0]
+        for record in caplog.records
+        if record.name == "towel.rejections" and record.getMessage().startswith("REJECT[")
+    ) + tuple(
+        "unadjustable_stacklevel"
+        for record in caplog.records
+        if record.getMessage().startswith("UNADJUSTABLE STACKLEVEL:")
+    )
+    return _Outcome(source, path.read_text(), path, reasons)
+
+
+def _load(path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"towel_stacklevel_{next(_modules)}", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+Attribution = Tuple[str, int]
+
+
+def _through_a_caller(function: Callable[[int], object], value: int) -> object:
+    """One more frame of the test's own, so stacklevel=3 also lands in this file."""
+    return function(value)
+
+
+def _attributions(path: Path, names: Sequence[str] = ("first", "second")) -> List[Attribution]:
+    """Where each function's warning points, calling every function from one line."""
+    module = _load(path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for name in names:
+            result = _through_a_caller(getattr(module, name), 1)
+            if asyncio.iscoroutine(result):
+                asyncio.run(result)
+    return [(str(Path(w.filename).resolve()), w.lineno) for w in caught]
+
+
+def _where(path: Path, attribution: Attribution) -> Tuple[str, Optional[str]]:
+    """The file a warning names and, in ``path``, the innermost function holding its line."""
+    filename, line = attribution
+    if Path(filename) != path.resolve():
+        return filename, None
+    holder = None
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            node.lineno <= line <= (node.end_lineno or node.lineno)
+        ):
+            if holder is None or node.lineno > holder.lineno:
+                holder = node
+    return filename, None if holder is None else holder.name
+
+
+def _assert_same_frames(tmp_path: Path, outcome: _Outcome) -> None:
+    """Every warning names the same frame after as before.
+
+    Above the module the line must match too; inside it, line numbers move
+    with any refactoring, so the frame is identified by its function.
+    """
+    original = tmp_path / "original.py"
+    before = [_where(original, a) for a in _attributions(original)]
+    after = [_where(outcome.path, a) for a in _attributions(outcome.path)]
+    assert after == [
+        (str(outcome.path.resolve()), name) if name is not None else (filename, None)
+        for filename, name in before
+    ], outcome.after
+    outside = [a for a in _attributions(original) if Path(a[0]) != original.resolve()]
+    assert outside == [
+        a for a in _attributions(outcome.path) if Path(a[0]) != outcome.path.resolve()
+    ]
+
+
+def _helpers(source: str) -> List[Union[ast.FunctionDef, ast.AsyncFunctionDef]]:
+    return [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and "extracted_func" in node.name
+    ]
+
+
+def _warn_calls(node: ast.AST) -> List[ast.Call]:
+    """The calls of ``warnings.warn``, under the names the cases use, or of a callee that warns."""
+    return [
+        call
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+        and (
+            (isinstance(call.func, ast.Attribute) and call.func.attr == "warn")
+            or (
+                isinstance(call.func, ast.Name) and call.func.id in {"warn", "alert", "_deprecated"}
+            )
+        )
+    ]
+
+
+def _stacklevel(call: ast.Call) -> Optional[int]:
+    """The literal stacklevel of ``call``, 1 when it gives none."""
+    level: Optional[ast.expr] = next(
+        (keyword.value for keyword in call.keywords if keyword.arg == "stacklevel"),
+        call.args[2] if len(call.args) > 2 else None,
+    )
+    if level is None:
+        return 1
+    return level.value if isinstance(level, ast.Constant) and isinstance(level.value, int) else None
+
+
+def _assert_moved_with_one_added_frame(outcome: _Outcome, original_level: int) -> None:
+    helpers = _helpers(outcome.after)
+    moved = [call for helper in helpers for call in _warn_calls(helper)]
+    assert len(moved) == 1, outcome.after
+    assert _stacklevel(moved[0]) == original_level + 1, outcome.after
+
+
+def _assert_left_in_place(outcome: _Outcome) -> None:
+    """No helper holds a warning, and the functions still issue their own."""
+    assert not any(_warn_calls(helper) for helper in _helpers(outcome.after)), outcome.after
+    tree = ast.parse(outcome.after)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
+            "first",
+            "second",
+        }:
+            assert _warn_calls(node), outcome.after
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+def _keyword(level: str) -> Callable[[str], str]:
+    return lambda message: (f"warnings.warn({message!r}, DeprecationWarning, stacklevel={level})")
+
+
+# --- The argument ---------------------------------------------------------
+
+_PROBE = """
+import warnings
+
+
+def outer(function):
+    return function()
+
+
+def original():
+    warnings.warn("w", stacklevel=LEVEL)
+
+
+def helper():
+    warnings.warn("w", stacklevel=LEVEL + 1)
+
+
+def extracted():
+    helper()
+
+
+async def async_original():
+    warnings.warn("w", stacklevel=LEVEL)
+
+
+async def async_helper():
+    warnings.warn("w", stacklevel=LEVEL + 1)
+
+
+async def async_extracted():
+    await async_helper()
+"""
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "filename",
+    ["/project/pkg/module.py", "/project/importlib/_bootstrap_module.py"],
+    ids=["ordinary-file", "file-the-warnings-machinery-skips"],
+)
+@pytest.mark.parametrize("level", range(1, 7))
+def test_one_more_level_from_a_helper_the_function_calls_names_the_same_frame(
+    level: int, filename: str, asynchronous: bool
+) -> None:
+    """The argument the adjustment rests on, on this interpreter.
+
+    Above the module the frame is the same at the same line; inside it, at
+    level 1, the warning moves from the warn line to the helper call.
+    """
+    source = _PROBE.replace("LEVEL", str(level))
+    namespace: dict[str, object] = {"__name__": "probe"}
+    exec(compile(source, filename, "exec"), namespace)  # nosec B102 - a fixed test source
+    lines = source.splitlines()
+    prefix = "async_" if asynchronous else ""
+
+    def attributions() -> List[Attribution]:
+        found = []
+        for name in ("original", "extracted"):
+            function = namespace[prefix + name]
+            assert callable(function)
+            call = (lambda: asyncio.run(function())) if asynchronous else function
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                outer = namespace["outer"]
+                assert callable(outer)
+                outer(call)  # every call from this one line
+            [warning] = caught
+            found.append((warning.filename, warning.lineno))
+        return found
+
+    before, after = attributions()
+    if level == 1:
+        assert before[0] == after[0] == filename
+        assert lines[before[1] - 1].strip().startswith("warnings.warn")
+        assert lines[after[1] - 1].strip() in {"helper()", "await async_helper()"}
+    else:
+        assert after == before
+
+
+# --- The adjustment -------------------------------------------------------
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize("level", [2, 3])
+def test_a_literal_stacklevel_gains_one_and_names_the_same_frame(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, level: int, strict: bool
+) -> None:
+    """The jsonschema shape: the warning names the importer's file, before and after."""
+    if strict and lifetime_refusal_profile():
+        pytest.skip("strict mode cannot certify release order on this runtime and extracts nothing")
+    outcome = _refactored(tmp_path, _pair(_keyword(str(level))), caplog, strict=strict)
+    _assert_moved_with_one_added_frame(outcome, level)
+    _assert_same_frames(tmp_path, outcome)
+    assert all(Path(f).name == Path(__file__).name for f, _ in _attributions(outcome.path))
+
+
+def test_a_positional_stacklevel_gains_one(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    outcome = _refactored(
+        tmp_path,
+        _pair(lambda m: f"warnings.warn({m!r}, DeprecationWarning, 2)"),
+        caplog,
+    )
+    _assert_moved_with_one_added_frame(outcome, 2)
+    _assert_same_frames(tmp_path, outcome)
+
+
+def test_warn_imported_under_another_name_is_adjusted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    outcome = _refactored(
+        tmp_path,
+        _pair(
+            lambda m: f"alert({m!r}, stacklevel=2)",
+            header="from warnings import warn as alert\n",
+        ),
+        caplog,
+    )
+    _assert_moved_with_one_added_frame(outcome, 2)
+    _assert_same_frames(tmp_path, outcome)
+
+
+def test_the_default_stacklevel_names_the_original_function(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """stacklevel=1 named the line in first or second; now it names their call of the helper."""
+    outcome = _refactored(tmp_path, _pair(lambda m: f"warnings.warn({m!r})"), caplog)
+    _assert_moved_with_one_added_frame(outcome, 1)
+    _assert_same_frames(tmp_path, outcome)
+    after = _attributions(outcome.path)
+    assert len(set(after)) == 2, "each site keeps a location of its own for the registry"
+
+
+def test_default_level_warnings_are_still_shown_once_per_site(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The warnings registry deduplicates by location: one helper line must not merge the sites."""
+    outcome = _refactored(tmp_path, _pair(lambda m: "warnings.warn('plain')"), caplog)
+    _assert_moved_with_one_added_frame(outcome, 1)
+
+    def shown(path: Path) -> int:
+        module = _load(path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("default")
+            for value in range(2):
+                module.first(value)
+                module.second(value)
+        return len(caught)
+
+    assert shown(outcome.path) == shown(tmp_path / "original.py") == 2
+
+
+def test_an_async_helper_gains_one(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    source = (
+        _pair(
+            _keyword("2"),
+            header="import asyncio\nimport warnings\n",
+            prefix="await asyncio.sleep(0)\n",
+        )
+        .replace("def first", "async def first")
+        .replace("def second", "async def second")
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    helper = _helpers(outcome.after)
+    assert helper and isinstance(helper[0], ast.AsyncFunctionDef), outcome.after
+    _assert_moved_with_one_added_frame(outcome, 2)
+    _assert_same_frames(tmp_path, outcome)
+
+
+# --- Refusals ---------------------------------------------------------------
+
+
+REFUSED = {
+    "variable": (_keyword("level"), "import warnings\n\nlevel = 2\n"),
+    "expression": (_keyword("level + 1"), "import warnings\n\nlevel = 1\n"),
+    "counts-its-own-frames": (
+        _keyword("_depth()"),
+        "import inspect\nimport warnings\n\n\n"
+        "def _depth():\n    return len(inspect.stack()) - 1\n",
+    ),
+    "zero": (_keyword("0"), "import warnings\n"),
+    "skip-file-prefixes": (
+        lambda m: (f"warnings.warn({m!r}, stacklevel=2, skip_file_prefixes=('/nowhere',))"),
+        "import warnings\n",
+    ),
+    "keyword-arguments": (
+        lambda m: f"warnings.warn({m!r}, **options)",
+        "import warnings\n\noptions = {'stacklevel': 2}\n",
+    ),
+    "warn-in-a-lambda": (
+        lambda m: f"(lambda: warnings.warn({m!r}, stacklevel=2))()",
+        "import warnings\n",
+    ),
+    "warn-reached-through-a-call": (
+        lambda m: f"_deprecated({m!r})",
+        "import warnings\n\n\n"
+        "def _deprecated(message):\n"
+        "    warnings.warn(message, DeprecationWarning, stacklevel=3)\n",
+    ),
+    "stacklevel-forwarded": (
+        lambda m: f"_deprecated({m!r}, stacklevel=2)",
+        "import warnings\n\n\n"
+        "def _deprecated(message, stacklevel):\n"
+        "    warnings.warn(message, DeprecationWarning, stacklevel=stacklevel + 1)\n",
+    ),
+    "warn-name-bound-twice": (
+        _keyword("2"),
+        "import warnings\n\n\ndef other(warnings):\n    return warnings\n",
+    ),
+}
+
+
+RUNS_FROM_3_12 = frozenset({"skip-file-prefixes"})
+"""Cases whose code only runs on Python 3.12+; Towel refuses them on any version."""
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_a_stacklevel_towel_cannot_keep_leaves_the_warning_in_place(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    warn, header = REFUSED[case]
+    outcome = _refactored(tmp_path, _pair(warn, header=header), caplog)
+    _assert_left_in_place(outcome)
+    if case not in RUNS_FROM_3_12 or sys.version_info >= (3, 12):
+        _assert_same_frames(tmp_path, outcome)
+
+
+def test_two_default_level_warnings_in_one_block_are_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both would name the one line of the helper call, and the registry would merge them."""
+    outcome = _refactored(
+        tmp_path,
+        _pair(lambda m: f"warnings.warn({m!r})\nwarnings.warn('again')"),
+        caplog,
+    )
+    _assert_left_in_place(outcome)
+
+
+def test_a_default_level_warning_in_a_callee_does_not_refuse(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A callee warning at its own frame names the callee whoever calls it."""
+    outcome = _refactored(
+        tmp_path,
+        _pair(
+            lambda m: f"_note({m!r})",
+            header="import warnings\n\n\ndef _note(message):\n    warnings.warn(message)\n",
+        ),
+        caplog,
+    )
+    assert _helpers(outcome.after), outcome.after
+    _assert_same_frames(tmp_path, outcome)
+
+
+def test_a_helper_in_another_module_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A helper's file could differ from the original's in what the warnings machinery skips.
+
+    Without the warning, the same two functions share a helper across the modules.
+    """
+    body = _body(_keyword("2")("deprecated"), prefix="print(NAME)\n")
+    other = (
+        "import warnings\n\nfrom pkg.lib import first\n\n\n"
+        f"def third(value):\n{body.replace('NAME', repr('third'))}"
+    )
+    outcome = _refactored(
+        tmp_path,
+        f"import warnings\n\n\ndef first(value):\n{body.replace('NAME', repr('first'))}",
+        caplog,
+        others={"other.py": other},
+    )
+    assert not outcome.changed, outcome.after
+    assert (outcome.path.parent / "other.py").read_text() == other
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+def test_a_block_holding_a_warning_does_not_reuse_an_existing_function(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``notify``'s stacklevel serves notify's callers; ``caller`` must keep naming its own."""
+    body = _body(_keyword("2")("deprecated"))
+    source = (
+        f"import warnings\n\n\ndef notify(value):\n{body}\n\n"
+        f"def caller(value):\n    print('caller')\n{body}"
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    original = tmp_path / "original.py"
+    names = ("notify", "caller")
+    assert _attributions(outcome.path, names) == _attributions(original, names), outcome.after
