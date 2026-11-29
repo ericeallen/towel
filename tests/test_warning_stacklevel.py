@@ -595,6 +595,14 @@ REFERENCED = {
         "import functools\nimport warnings\n\n"
         "_deprecate = functools.partial(warnings.warn, category=DeprecationWarning, stacklevel=2)\n",
     ),
+    # The block makes no call: reading the property runs warn.
+    "warn-reached-by-a-property-read": (
+        lambda m: f"_ = (_WIDGET.old, {m!r})",
+        "import functools\nimport warnings\n\n\nclass _Widget:\n"
+        "    old = property(\n"
+        "        functools.partial(warnings.warn, category=DeprecationWarning, stacklevel=2)\n"
+        "    )\n\n\n_WIDGET = _Widget()\n",
+    ),
 }
 """Ways of reaching ``warnings.warn`` that Towel's names cannot follow: each is refused."""
 

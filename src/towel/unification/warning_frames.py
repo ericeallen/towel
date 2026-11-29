@@ -160,7 +160,7 @@ class WarningBindings:
     module, ``warn`` or ``warn_explicit`` to what it denotes; a name also bound
     to anything else, or to something unknown, is ``UNKNOWN``. ``escapes`` says
     one of them reaches something other than a name (an argument, an attribute,
-    a container, a return value), where any call could reach it.
+    a container, a return value), where any code could reach it.
     ``frame_counting`` names the module's functions whose own code may name a
     frame above them.
     """
@@ -561,10 +561,10 @@ def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings)
     describes. Every reference to the warnings module, ``warn``,
     ``warn_explicit`` or a name that may be one of them must be a direct call
     of ``warnings.warn`` in their own frame with a literal stacklevel Towel can
-    raise by one; no other call may pass a ``stacklevel``, reach a function of
-    the module that counts frames above itself, or run at all in a module where
-    ``warn`` escapes into values; and at most one call may use stacklevel 1,
-    which after the move names the line of the helper call.
+    raise by one; no other call may pass a ``stacklevel`` or reach a function of
+    the module that counts frames above itself; nothing is moved from a module
+    where ``warn`` escapes into values; and at most one call may use stacklevel
+    1, which after the move names the line of the helper call.
     """
     own = {id(node) for node in _own_nodes(statements)}
     adjusted: Set[int] = set()
@@ -580,13 +580,12 @@ def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings)
             return refusal
         adjusted.add(id(call))
         at_level_one += _level(call) == 1
+    if statements and bindings.escapes:
+        # Not only a call: reading a property, an operator or iteration may run it.
+        return "warnings.warn reaches a value elsewhere in the module, and any code may reach it"
     for node in _all_nodes(statements):
         if not isinstance(node, ast.Call) or id(node) in adjusted:
             continue
-        if bindings.escapes:
-            return (
-                "warnings.warn reaches a value elsewhere in the module, and any call may reach it"
-            )
         if any(k.arg == "stacklevel" for k in node.keywords):
             return "a call passes a stacklevel Towel cannot adjust"
         if _callee_name(node.func) in bindings.frame_counting:

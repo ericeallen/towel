@@ -128,8 +128,9 @@ that is certain:
 - the block uses the `warnings` module, `warn` and `warn_explicit` in no other
   way (passing one as an argument, storing it, `getattr(warnings, ...)`), and the
   module never lets one reach a value other than a name (an attribute, a
-  container, an argument, `functools.partial`): where it does, any call could
-  reach `warn`, and Towel moves no block of that module that makes a call;
+  container, an argument, `functools.partial`): where it does, any code could
+  reach `warn` (a property read, an operator), and Towel moves no block of
+  that module;
 - the stacklevel is a whole-number literal of 1 or more, not a variable, an
   expression or `**kwargs`, and the call passes no `skip_file_prefixes`;
 - the call runs in the block itself, not in a lambda, comprehension or nested
@@ -144,7 +145,7 @@ same module whose code, including its comprehensions, lambdas and nested
 functions or classes, issues a warning that may name a frame above it, by its
 own name or a name assigned it (`_deprecated = _raw_deprecated`). Where such a
 function reaches a value other than a name (a container, an argument,
-`functools.partial`), Towel moves no block of that module that makes a call. A function in another
+`functools.partial`), Towel moves no block of that module. A function in another
 module that warns for its caller, or a longer chain of calls, can still name the
 helper once the call to it moves: mark such code with `# towel: no-extract`.
 
