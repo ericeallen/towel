@@ -73,6 +73,11 @@ class ChangePlan:
 
     changes: tuple[FileChange, ...]
 
+    @property
+    def written(self) -> frozenset[Path]:
+        """The resolved paths of the files the plan rewrites."""
+        return frozenset(change.path for change in self.changes)
+
     @classmethod
     def from_sources(cls, before: Mapping[str, bytes], after: Mapping[str, str]) -> ChangePlan:
         """The plan that takes each file from its original bytes to its new source.

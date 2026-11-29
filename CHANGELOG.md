@@ -23,6 +23,10 @@ release numbers; see the
 - The remedy printed for `unproven_import`, and the reasons table on the
   website, link the published section on resolving import refusals instead of
   naming the repository file `docs/CROSS_MODULE.md`.
+- A cross-module "Reuse" no longer counts the file that defines the reused
+  function as changed: the console's "Would change N file(s)" and JSON
+  `applied_by_file` name only files whose bytes the run rewrote, also when a
+  run stops at its time limit.
 
 ### Validation
 

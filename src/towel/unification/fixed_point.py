@@ -54,6 +54,7 @@ from typing import (
     FrozenSet,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -259,7 +260,7 @@ class FixedPointDrivers(Materialization):
     applied_refactorings: int = 0
     """Accepted refactorings in the last run, counted once across all participating files."""
     preview_incomplete: bool = False
-    _run_applied: Tuple[RefactoringProposal, ...] = ()
+    _run_applied: Tuple["AppliedProposal", ...] = ()
     _unchecked: FrozenSet[str] = frozenset()
     _unchecked_reason: str = ""
     # Every proposal the last run built and did not apply, by identity, with
@@ -409,9 +410,12 @@ class FixedPointDrivers(Materialization):
                 ),
             )
 
-    def _applied(self, proposal: RefactoringProposal) -> None:
-        """A proposal declined earlier and applied since, at a rehearing, was not declined."""
-        self._run_applied += (proposal,)
+    def _applied(self, proposal: RefactoringProposal, written: FrozenSet[str]) -> None:
+        """Note ``proposal`` applied, rewriting the files ``written``.
+
+        A proposal declined earlier and applied since, at a rehearing, was not declined.
+        """
+        self._run_applied += (AppliedProposal(proposal, written),)
         identity = _RejectedProposals.identity(proposal)
         if identity in self._declined:
             self._declined = {key: why for key, why in self._declined.items() if key != identity}
@@ -578,7 +582,7 @@ class FixedPointDrivers(Materialization):
                 refactored = (
                     read_source(stage.target),
                     len(self._run_applied),
-                    [proposal.description for proposal in self._run_applied],
+                    [applied.proposal.description for applied in self._run_applied],
                 )
             finally:
                 reporter.close()
@@ -683,7 +687,7 @@ class FixedPointDrivers(Materialization):
                                 {file_path: current_bytes}, {file_path: new_code}
                             )
                         )
-                        self._applied(proposal)
+                        self._applied(proposal, frozenset({file_path}))
                 except BaseException:
                     self._forget_records_since(recorded)
                     raise
@@ -979,15 +983,11 @@ class FixedPointDrivers(Materialization):
                 self._capture_incomplete_preview(stage, before_preview)
                 self.applied_refactorings = len(self._run_applied)
                 public = {}
-                for proposal in self._run_applied:
-                    paths = {
-                        proposal.file_path,
-                        *(r.file_path or proposal.file_path for r in proposal.replacements),
-                    }
-                    for path in paths:
+                for applied in self._run_applied:
+                    for path in sorted(applied.written):
                         name = stage.public(path)
                         count, descriptions = public.get(name, (0, []))
-                        public[name] = (count + 1, descriptions + [proposal.description])
+                        public[name] = (count + 1, descriptions + [applied.proposal.description])
                 termination_reason = "time_limit"
             return public, termination_reason
 
@@ -1370,20 +1370,26 @@ class FixedPointDrivers(Materialization):
                 run.rejected.add(proposal)
                 reporter.detail(f"Proposal changed nothing: {proposal.description}")
                 return None
+            written = frozenset(
+                path for path in modified_files if Path(path).resolve() in plan.written
+            )
             with recording_application():
                 apply_changes(plan)
-                self._applied(proposal)
+                self._applied(proposal, written)
         except BaseException:
             self._forget_records_since(recorded)
             raise
         self._follow_the_written_change()
-        # Every file the proposal rendered is re-analysed and recorded, not
-        # only those whose bytes moved: a file rendered identically is still
-        # one the proposal reached, and the localized pass that follows must
-        # look at all of them.
+        # Every file the proposal rendered is re-analysed, not only those
+        # whose bytes moved: a file rendered identically is still one the
+        # proposal reached, and the localized pass that follows must look at
+        # all of them. Only a file it rewrote counts as changed in the report
+        # (a reused function's own file is rendered and left as it was).
         changed_paths = list(modified_files.keys())
         for fpath in modified_files:
-            run.record(fpath, proposal.description)
+            if fpath in written:
+                run.credit(fpath, proposal.description)
+        run.changed(changed_paths)
         self.invalidate_paths(changed_paths)
         changed_set = set(map(str, changed_paths))
         queue = [p for p in queue if not ({path for path, _ in p.source_digests} & changed_set)]
@@ -1507,6 +1513,13 @@ class _RejectedProposals:
         self._retained_exact.clear()
 
 
+class AppliedProposal(NamedTuple):
+    """A proposal the run applied, and the files whose bytes it changed."""
+
+    proposal: RefactoringProposal
+    written: FrozenSet[str]
+
+
 @dataclass
 class _DirectoryRun:
     """What one directory run has done so far."""
@@ -1539,9 +1552,13 @@ class _DirectoryRun:
         self.reheard_after = self.applied
         self.rejected.retain_current(self.revision, context)
 
-    def record(self, path: str, description: str) -> None:
+    def credit(self, path: str, description: str) -> None:
+        """Count one applied proposal toward a file it rewrote, for the run's report."""
         count, descriptions = self.results.get(path, (0, []))
         self.results[path] = (count + 1, descriptions + [description])
+
+    def record(self, path: str, description: str) -> None:
+        self.credit(path, description)
         self.changed([path])
 
     def changed(self, paths: Sequence[str]) -> None:

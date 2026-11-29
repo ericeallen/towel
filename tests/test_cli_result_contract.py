@@ -584,3 +584,27 @@ def test_cross_module_limit_counts_one_shared_extraction(tmp_path: Path) -> None
     summary = invoke([*args, "--summary"])
     assert "Would apply 1 refactoring(s)." in summary.stdout
     assert "Would change 2 file(s)" in summary.stdout
+
+
+def test_a_cross_module_reuse_counts_only_the_file_it_changes(tmp_path: Path) -> None:
+    """Reusing ``first`` rewrites only b.py; a.py, which defines it, is not a changed file."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    body = (
+        "    total = value + 1\n    print('deprecated')\n    total = total * 2\n"
+        "    total = total - 3\n    total = total * 5\n"
+    )
+    (package / "a.py").write_text(f"def first(value):\n{body}    return total\n")
+    (package / "b.py").write_text(
+        f"from pkg.a import first\n\n\ndef third(value):\n{body}    return total + first(value)\n"
+    )
+    args = ["preview", str(package), "--cross-module", "--no-strict", *FLAGS]
+    result = invoke([*args, "--json"])
+    assert result.status == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert "+++ after/a.py" not in data["diff"] and "+++ after/b.py" in data["diff"]
+    assert data["applied"] == 1
+    assert data["applied_by_file"] == {"b.py": 1}
+    summary = invoke([*args, "--summary"])
+    assert "Would change 1 file(s)" in summary.stdout

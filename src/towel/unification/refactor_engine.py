@@ -1449,9 +1449,9 @@ class UnificationRefactorEngine(ParallelEvaluation):
                 if len(input_lines) > 1:
                     self._repeated_definitions.setdefault(path, {})[current] = (name, original)
 
-    def _applied(self, proposal: RefactoringProposal) -> None:
+    def _applied(self, proposal: RefactoringProposal, written: FrozenSet[str]) -> None:
         """Remove nested definitions from their old scope when the enclosing block moves."""
-        super()._applied(proposal)
+        super()._applied(proposal, written)
         for replacement in proposal.replacements:
             path = replacement.file_path or proposal.file_path
             repeated = self._repeated_definitions.get(path)
