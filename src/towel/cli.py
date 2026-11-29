@@ -94,6 +94,7 @@ from towel.cli_reporting import (
     stopped_at_limit,
 )
 from towel.diagnostics import LOG, Settings, configure_stderr_logging, public_log_paths
+from towel.reason_sentences import DOCS_URL
 from towel.relaxed_suitability import RelaxedFinding, findings_for_target, relaxed_notice
 from towel.config import ConfigurationError, apply_project_defaults
 from towel.project_layout import resolve_user_path
@@ -216,9 +217,6 @@ def _source_tree_version(root: Path) -> Optional[str]:
         return None
     declared = table.get("version")
     return declared if isinstance(declared, str) else None
-
-
-DOCS_URL = "https://ericeallen.github.io/towel"
 
 
 def _build_parser() -> argparse.ArgumentParser:

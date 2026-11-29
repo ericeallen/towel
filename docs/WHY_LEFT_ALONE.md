@@ -230,7 +230,7 @@ For `unproven_import`, see [import refusals and their remedies](design/CROSS_MOD
 | `undefined_names_in_call` | The call replacing the block would use a name that does not exist where the call stands. |  |
 | `unification_failed` | The blocks differ in something a parameter cannot stand for, such as an operator or variable bindings that do not correspond, or need more parameters than --max-parameters allows. | If the blocks need more parameters, raise --max-parameters. |
 | `unprofitable_helper` | The shared code does not repay the helper: the helper and the calls that replace the blocks would not be smaller than the blocks themselves (counted in syntax, not lines). |  |
-| `unproven_import` | Only with --cross-module: no existing import in the project shows how one of the modules can import the other. | See 'Resolving import refusals' in docs/CROSS_MODULE.md. |
+| `unproven_import` | Only with --cross-module: no existing import in the project shows how one of the modules can import the other. | See 'Resolving import refusals' at https://ericeallen.github.io/towel/CROSS_MODULE/#resolving-import-refusals. |
 | `unsafe_reassignment_block1` | The first block reassigns a variable first assigned before it, such as total += x with total = 0 above. |  |
 | `unsafe_reassignment_block2` | The second block reassigns a variable first assigned before it, such as total += x with total = 0 above. |  |
 | `unsupported_extraction` | Towel could not write the helper or one of its calls. |  |

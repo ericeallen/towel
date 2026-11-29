@@ -20,6 +20,9 @@ release numbers; see the
   caller, a helper in another module or an existing function) is left alone
   with the new reason `unadjustable_stacklevel`. The corpus pins for
   jsonschema, beautifulsoup4 and pluggy are gone.
+- The remedy printed for `unproven_import`, and the reasons table on the
+  website, link the published section on resolving import refusals instead of
+  naming the repository file `docs/CROSS_MODULE.md`.
 
 ### Validation
 

@@ -31,6 +31,7 @@ import pytest
 from scripts import ecosystem_check
 from towel.cli_reporting import reason_lines
 from towel.reason_sentences import (
+    DOCS_URL,
     PAIR_REASONS,
     PROPOSAL_REASONS,
     UNTYPEABLE_REASONS,
@@ -64,7 +65,16 @@ def test_each_sentence_is_plain_and_complete(reason: str) -> None:
     for text in filter(None, (explanation.sentence, explanation.remedy)):
         assert text[0].isupper() and text.endswith("."), text
         assert not any(str(code) in text for code in RejectReason), text
+        # A path into the repository means nothing on the published site or
+        # to someone who installed the package (WHY_LEFT_ALONE prints these).
+        assert not re.search(r"\b[\w/]+\.md\b", text), text
     assert not explanation.sentence.startswith("Left alone:"), reason
+
+
+def test_the_import_refusal_remedy_links_the_published_section() -> None:
+    remedy = PAIR_REASONS[RejectReason.UNPROVEN_IMPORT].remedy
+    assert remedy is not None
+    assert f"{DOCS_URL}/CROSS_MODULE/#resolving-import-refusals" in remedy
 
 
 def test_a_named_subject_follows_the_sentence() -> None:

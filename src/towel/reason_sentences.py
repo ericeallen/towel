@@ -35,6 +35,9 @@ from typing import Dict, Mapping, Optional, get_args
 from towel.unification.exceptions import Untypeable
 from towel.unification.models import EXPRESSION_COUNT_PREFIX, RejectReason
 
+DOCS_URL = "https://ericeallen.github.io/towel"
+"""The published documentation, which a sentence names instead of a path in the repository."""
+
 
 @dataclass(frozen=True)
 class Explanation:
@@ -359,7 +362,7 @@ PAIR_REASONS: Mapping[RejectReason, Explanation] = {
     RejectReason.UNPROVEN_IMPORT: _says(
         _CROSS_MODULE + "no existing import in the project shows how one of the modules can"
         " import the other.",
-        "See 'Resolving import refusals' in docs/CROSS_MODULE.md.",
+        f"See 'Resolving import refusals' at {DOCS_URL}/CROSS_MODULE/#resolving-import-refusals.",
     ),
     RejectReason.UNSUPPORTED_SYNTAX: _says(
         "These blocks contain syntax whose evaluation Towel cannot yet preserve; they were left"
