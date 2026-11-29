@@ -677,3 +677,19 @@ def test_a_callee_warning_from_a_frame_below_it_is_refused(
     )
     _assert_same_frames(tmp_path, outcome)
     _assert_left_in_place(outcome)
+
+
+def test_a_callee_skipping_frames_by_file_at_the_default_level_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """From 3.12 a non-empty ``skip_file_prefixes`` raises the stacklevel to at least 2.
+
+    So ``_deprecated``'s warning names its caller, which the helper would become.
+    """
+    header = _callee(
+        "warnings.warn(message, DeprecationWarning, skip_file_prefixes=('/nowhere',))\n"
+    )
+    outcome = _refactored(tmp_path, _pair(lambda m: f"_deprecated({m!r})", header=header), caplog)
+    if sys.version_info >= (3, 12):
+        _assert_same_frames(tmp_path, outcome)
+    _assert_left_in_place(outcome)

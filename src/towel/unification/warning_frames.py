@@ -455,9 +455,21 @@ def _escapes(
 def _proved_in_a_callee(
     reference: ast.AST, parent: Optional[ast.AST], bindings: WarningBindings
 ) -> bool:
-    """Whether a reference in a function's own code names that function's frame, whoever calls it."""
+    """Whether a reference in a function's own code names that function's frame, whoever calls it.
+
+    ``skip_file_prefixes`` raises a stacklevel of 1 to 2 (Python 3.12+).
+    """
     call = _warn_call(reference, parent, bindings)
-    return call is not None and _level(call) == 1 and not _unseen_arguments(call)
+    return (
+        call is not None
+        and _level(call) == 1
+        and not _unseen_arguments(call)
+        and not _skips_files(call)
+    )
+
+
+def _skips_files(call: ast.Call) -> bool:
+    return any(k.arg == "skip_file_prefixes" for k in call.keywords)
 
 
 def _unseen_arguments(call: ast.Call) -> bool:
@@ -474,7 +486,7 @@ def _call_refusal(call: ast.Call) -> Optional[str]:
         len(call.args) > _STACKLEVEL_POSITION and any(k.arg == "stacklevel" for k in call.keywords)
     ):
         return "warnings.warn is called with arguments it does not accept"
-    if any(k.arg == "skip_file_prefixes" for k in call.keywords):
+    if _skips_files(call):
         return "warnings.warn skips frames by file"
     level = _level(call)
     if level is None:
