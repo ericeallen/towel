@@ -693,3 +693,39 @@ def test_a_callee_skipping_frames_by_file_at_the_default_level_is_refused(
     if sys.version_info >= (3, 12):
         _assert_same_frames(tmp_path, outcome)
     _assert_left_in_place(outcome)
+
+
+# --- Callees reached through another name ---------------------------------------
+
+_RAW = (
+    "import functools\nimport warnings\n\n\n"
+    "def _raw_deprecated(message):\n"
+    "    warnings.warn(message, DeprecationWarning, stacklevel=3)\n\n\n"
+)
+
+ALIASED = {
+    "alias": (_RAW + "_deprecated = _raw_deprecated\n", "_deprecated"),
+    "alias-of-an-alias": (
+        _RAW + "_middle = _raw_deprecated\n_deprecated = _middle\n",
+        "_deprecated",
+    ),
+    "in-a-container": (
+        _RAW + "_HANDLERS = {'deprecated': _raw_deprecated}\n",
+        "_HANDLERS['deprecated']",
+    ),
+    "in-a-partial": (_RAW + "_deprecated = functools.partial(_raw_deprecated)\n", "_deprecated"),
+}
+"""A callee that names its caller's frame, called through a name or value other than its own.
+
+``alias`` is also the shape ``merge_module_helpers`` leaves at the end of a run.
+"""
+
+
+@pytest.mark.parametrize("case", sorted(ALIASED))
+def test_a_callee_that_names_its_caller_is_refused_under_any_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    header, callee = ALIASED[case]
+    outcome = _refactored(tmp_path, _pair(lambda m: f"{callee}({m!r})", header=header), caplog)
+    _assert_same_frames(tmp_path, outcome)
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons

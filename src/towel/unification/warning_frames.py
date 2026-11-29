@@ -301,16 +301,54 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
     )
     # Through every frame boundary: a warning issued in a comprehension, lambda,
     # nested function or class of the callee may name the callee's caller.
-    counting = frozenset(
-        node.name
-        for node in ast.walk(module)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and any(
-            not _proved_in_a_callee(reference, parent, bindings)
-            for reference, parent, _ in _references(node.body, bindings, into_frames=True)
-        )
+    counting, counting_escapes = _with_aliases(
+        module,
+        frozenset(
+            node.name
+            for node in ast.walk(module)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(
+                not _proved_in_a_callee(reference, parent, bindings)
+                for reference, parent, _ in _references(node.body, bindings, into_frames=True)
+            )
+        ),
     )
-    return WarningBindings(bindings.names, escapes, counting)
+    return WarningBindings(bindings.names, escapes or counting_escapes, counting)
+
+
+def _with_aliases(module: ast.AST, counting: FrozenSet[str]) -> Tuple[FrozenSet[str], bool]:
+    """``counting`` with every name assigned one of them, and whether one reaches anything else.
+
+    Calls are matched by name, so ``_deprecated = _raw_deprecated`` (the shape
+    ``merge_module_helpers`` leaves) makes ``_deprecated`` count too; one passed
+    as an argument, stored in a container or attribute, or wrapped (a
+    ``functools.partial``) reaches calls no name shows, as ``warn`` does.
+    """
+    walked = list(_walk([module], into_frames=True))
+    while True:
+        uses = [
+            (_use(node, parent, in_class), parent)
+            for node, parent, in_class in walked
+            if _names_one_of(node, counting)
+        ]
+        aliases = {
+            target for use, parent in uses if use is _Use.NAMED for target in _targets(parent)
+        }
+        if aliases <= counting:
+            return counting, any(use is _Use.OTHER for use, _ in uses)
+        counting = counting | aliases
+
+
+def _names_one_of(node: ast.AST, names: FrozenSet[str]) -> bool:
+    """Whether ``node`` reads one of ``names``, as a name or, as calls are matched, an attribute."""
+    if isinstance(node, ast.Name):
+        return isinstance(node.ctx, ast.Load) and node.id in names
+    return isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in names
+
+
+def _targets(statement: Optional[ast.AST]) -> List[str]:
+    assigned = _assigned_names(statement) if statement is not None else None
+    return [] if assigned is None else [target.id for target in assigned[0]]
 
 
 def _names_bound_by(node: ast.AST) -> Iterator[str]:
@@ -352,8 +390,26 @@ def _use(reference: ast.AST, parent: Optional[ast.AST], in_class: bool) -> _Use:
     return _Use.OTHER
 
 
-Reference = Tuple[ast.expr, Optional[ast.AST], bool]
-"""A reference, its parent (None for a root), and whether it is in a class body's own code."""
+Reference = Tuple[ast.AST, Optional[ast.AST], bool]
+"""A node, its parent (None for a root), and whether it is in a class body's own code."""
+
+
+def _walk(roots: Sequence[ast.AST], *, into_frames: bool) -> Iterator[Reference]:
+    """Every node under ``roots`` with its parent and whether it is in a class body's own code.
+
+    Without ``into_frames`` the walk stays in the roots' own frame.
+    """
+    pending: List[Reference] = [(root, None, False) for root in reversed(roots)]
+    while pending:
+        node, parent, in_class = pending.pop()
+        yield node, parent, in_class
+        if into_frames or not _opens_a_frame(node):
+            inner = isinstance(node, ast.ClassDef) or (
+                in_class
+                and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+            )
+            children = reversed(list(ast.iter_child_nodes(node)))
+            pending.extend((child, node, inner) for child in children)
 
 
 def _references(
@@ -363,13 +419,8 @@ def _references(
 
     ``warnings.simplefilter`` denotes nothing warnings-related, so it hides the
     ``warnings`` inside it; ``warnings.warn`` is one reference, not two.
-    Without ``into_frames`` the walk stays in the roots' own frame.
     """
-    pending: List[Tuple[ast.AST, Optional[ast.AST], bool]] = [
-        (root, None, False) for root in reversed(roots)
-    ]
-    while pending:
-        node, parent, in_class = pending.pop()
+    for node, parent, in_class in _walk(roots, into_frames=into_frames):
         if (
             isinstance(node, (ast.Name, ast.Attribute))
             and not (isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load))
@@ -377,13 +428,6 @@ def _references(
             and bindings.denotation(node) is not None
         ):
             yield node, parent, in_class
-        if into_frames or not _opens_a_frame(node):
-            inner = isinstance(node, ast.ClassDef) or (
-                in_class
-                and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
-            )
-            children = reversed(list(ast.iter_child_nodes(node)))
-            pending.extend((child, node, inner) for child in children)
 
 
 def _own_nodes(statements: Sequence[ast.AST]) -> Iterator[ast.AST]:
