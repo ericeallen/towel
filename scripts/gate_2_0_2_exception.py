@@ -162,16 +162,16 @@ def phase_table(value: object, what: str) -> Mapping[str, object]:
     return value
 
 
-# Outcomes of tests that ran; "deselected", "warnings" and passed subtests are not tests that ran, and
-# none of them is a failure. Any other word (a failed subtest, a rerun) the tally does not account for.
+# Outcomes of tests that ran; "deselected" and passed subtests are not tests that ran, and neither is a
+# failure (the harness's reading drops warnings). Any other word, such as a failed subtest, the gate does
+# not account for.
 RAN = frozenset({"passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed"})
-NOT_RUN = frozenset({"deselected", "warning", "warnings", "subtests passed"})
-TALLY = re.compile(
-    r"^=* ?(\d+ [a-z]+(?: [a-z]+)?(?:, \d+ [a-z]+(?: [a-z]+)?)*) in [\d.]+s(?: \([\d:]+\))?(?: =*)?$",
-    re.MULTILINE,
+NOT_RUN = frozenset({"deselected", "subtests passed"})
+# The shape of a final tally line, with any words; the harness reads only lines made of words it knows.
+TALLY_SHAPE = re.compile(
+    r"=* ?\d+ [a-z]+(?: [a-z]+)?(?:, \d+ [a-z]+(?: [a-z]+)?)* in [\d.]+s(?: \([\d:]+\))?(?: =*)?"
 )
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-LISTED = re.compile(r"^(FAILED|ERROR|XFAIL|XPASS) (.+)$", re.MULTILINE)
+LISTED = re.compile(r"(FAILED|ERROR|XFAIL|XPASS) (.+)")
 LISTED_TALLY = {
     "FAILED": ("failed",),
     "ERROR": ("error", "errors"),
@@ -182,33 +182,47 @@ LISTED_TALLY = {
 
 @dataclass(frozen=True)
 class Suite:
-    """A pytest run as its log reports it: the final tally and each test its -ra summary lists."""
+    """A pytest run as the harness reads its log: the final tally and each test its -ra summary lists."""
 
     counts: Mapping[str, int]
     # (status, node id), with the tree the run was in written as ecosystem.TREE
     listed: frozenset[tuple[str, str]]
+    failed: bool  # the tally reports a failure, so the run must exit with a failure code
 
     @staticmethod
     def parse(log: str, tree: str) -> Suite:
-        log = ANSI.sub("", log).replace("\r\n", "\n")
-        marker = "short test summary info"
-        if log.count(marker) > 1:
-            raise ValueError("log has more than one short test summary")
-        summary = log.partition(marker)[2] if marker in log else log
-        tallies = TALLY.findall(summary)
-        if len(tallies) != 1:
-            raise ValueError(f"log has {len(tallies)} final tallies")
+        outcome = ecosystem._test_outcome(log)
+        if outcome is None:
+            raise ValueError("the harness reads no completed test outcome in the log")
         counts: dict[str, int] = {}
-        for item in tallies[0].split(", "):
-            number, word = item.split(" ", 1)
-            counts[word] = counts.get(word, 0) + int(number)
+        for item in outcome.summary.split(", "):
+            match = ecosystem.PYTEST_TALLY.fullmatch(item)
+            if match is None:
+                raise ValueError(
+                    f"the harness's outcome is not a pytest tally: {outcome.summary!r}"
+                )
+            counts[match[2]] = counts.get(match[2], 0) + int(match[1])
         unread = sorted(set(counts) - RAN - NOT_RUN)
         if unread:
             raise ValueError(f"the gate does not account for these tally words: {unread}")
+        lines = ecosystem._plain_lines(log)
+        marker = [i for i, line in enumerate(lines) if "short test summary info" in line]
+        if len(marker) > 1:
+            raise ValueError("log has more than one short test summary")
+        summary = lines[marker[0] + 1 :] if marker else lines
+        # The harness skips a tally line with a word it does not know and reads an earlier one, so the
+        # summary's one final tally must be the line it read.
+        tallies = [line for line in summary if TALLY_SHAPE.fullmatch(line)]
+        if [ecosystem._normalize_summary(line) for line in tallies] != [outcome.summary]:
+            raise ValueError(
+                f"the summary's final tallies {tallies} are not the one the harness reads, "
+                f"{outcome.summary!r}"
+            )
         # The harness's own reading of a listed id: the whole node id, its tree as a whole path component.
         found = [
-            (status, ecosystem._without_tree(ecosystem._node_id(rest), tree))
-            for status, rest in LISTED.findall(summary)
+            (match[1], ecosystem._without_tree(ecosystem._node_id(match[2]), tree))
+            for match in map(LISTED.fullmatch, summary)
+            if match is not None
         ]
         listed = frozenset(found)
         # The listing must account for the tally, or a parse that missed lines would compare as equal.
@@ -217,7 +231,7 @@ class Suite:
                 raise ValueError(f"the short summary does not account for the tally ({status})")
         if len(listed) != len(found):
             raise ValueError("the short summary lists a test twice")
-        return Suite(counts, listed)
+        return Suite(counts, listed, bool(outcome.returncode))
 
     @property
     def ran(self) -> int:
@@ -314,14 +328,12 @@ def completed_suite(
     status = returncode(phase)
     if timed_out(phase, log):
         raise ValueError(f"timed out (exit {status})")
-    outcome = ecosystem._test_outcome(log)
-    if outcome is None:
-        raise ValueError(f"no completed test outcome (exit {status})")
-    if outcome.returncode and status not in exit_codes:
+    suite = Suite.parse(log, str(phase.get("cwd")))
+    if suite.failed and status not in exit_codes:
         raise ValueError(f"the suite failed with exit {status}, not one of {sorted(exit_codes)}")
-    if not outcome.returncode and status != 0:
+    if not suite.failed and status != 0:
         raise ValueError(f"the suite passed with exit {status}")
-    return Suite.parse(log, str(phase.get("cwd")))
+    return suite
 
 
 def failure_exit_codes(repo: Path, commit: str) -> dict[str, frozenset[int]]:

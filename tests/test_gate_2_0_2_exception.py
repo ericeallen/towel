@@ -441,7 +441,7 @@ def test_the_suite_tally_counts_tests_that_ran_and_accounts_for_its_listing() ->
     assert suite.listed == {("FAILED", f"{TREE}/t.py::a"), ("XFAIL", "t.py::b")}
     with pytest.raises(ValueError, match="does not account"):
         exception_gate.Suite.parse(log.replace("XFAIL t.py::b - flaky\n", ""), "/work/x")
-    with pytest.raises(ValueError, match="0 final tallies"):
+    with pytest.raises(ValueError, match="no completed test outcome"):
         exception_gate.Suite.parse("collected 3 items\nTIMEOUT\n", "/work/x")
 
 
@@ -500,10 +500,28 @@ def test_a_failure_in_a_tally_word_the_gate_does_not_read_blocks(
     assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", "subtests failed")
 
 
-@pytest.mark.parametrize("words", ["1 subtests failed", "2 rerun", "1 subtests xfailed"])
-def test_the_suite_refuses_a_tally_word_it_does_not_account_for(words: str) -> None:
+@pytest.mark.parametrize(
+    ("words", "why"),
+    [
+        # The harness reads it, but the gate cannot match a failed subtest to the listing.
+        ("1 subtests failed", "does not account for"),
+        # The harness does not read these, so it finds no outcome, or an earlier tally.
+        ("2 rerun", "no completed test outcome"),
+        ("1 subtests xfailed", "no completed test outcome"),
+    ],
+)
+def test_the_suite_refuses_a_tally_word_it_does_not_account_for(words: str, why: str) -> None:
     log = f"== short test summary info ==\n== 5 passed, {words} in 3.50s ==\n"
-    with pytest.raises(ValueError, match="does not account for"):
+    with pytest.raises(ValueError, match=why):
+        exception_gate.Suite.parse(log, "/work/x")
+
+
+def test_the_suite_refuses_a_final_tally_the_harness_skipped_for_an_earlier_one() -> None:
+    log = (
+        "== 5 passed in 1.00s ==\n== short test summary info ==\n"
+        "FAILED t.py::a - boom\n== 1 failed, 4 passed, 2 rerun in 3.50s ==\n"
+    )
+    with pytest.raises(ValueError, match="not the one the harness reads"):
         exception_gate.Suite.parse(log, "/work/x")
 
 
