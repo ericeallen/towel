@@ -16,7 +16,9 @@ source identities, measurements and validation scope.
 
 The [2.0.2 changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md#202)
 lists the three fixes reviewed for this patch. Its release campaign runs the
-corpus with every row pinned to a full commit.
+corpus with every row pinned to a full commit, and accepts a corpus failure
+that predates Towel only under the
+[standing rule](RELEASING.md#corpus-failures-that-predate-towel).
 
 ## 2.0.1 preparation, November 26, 2026
 

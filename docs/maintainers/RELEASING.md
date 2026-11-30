@@ -414,6 +414,50 @@ exit status is nonzero only for an unexpected CRASH or UNSUPPORTED refusal. Setu
 suites refuse the gate regardless of review text. A known limitation must
 preserve baseline failure identities and introduce only manifest-listed failures.
 
+### Corpus failures that predate Towel
+
+A standing rule (November 29, 2026) replaces a maintainer decision for each
+release. A corpus failure that arose on a project's unmodified tree, before
+Towel ran, does not stop the release when all of these hold:
+
+1. The campaign's own records show the failing test, or the suite that did not
+   complete, on the unmodified tree, in that mode.
+2. No test that passed on the unmodified tree fails after Towel's changes, in
+   any project or mode. A failure that appears only after Towel always goes to
+   the maintainer.
+3. The verifier stays unedited. The acceptance goes through that release's own
+   gate, `scripts/gate_X_Y_Z_exception.py`, which checks 1 and 2 from the
+   records and lets the verifier make only the exact refusals the accepted
+   projects cause, each once.
+4. The release notes and RELEASE_LOG name every project accepted this way, and
+   why: a chance failure, upstream randomness or a baseline timeout. The gate
+   prints the list.
+
+`towel-main` is excluded. It is Towel's own suite, which should have no
+failures. Any `towel-main` failure in either mode, a baseline timeout included,
+blocks the release and goes to the maintainer, and the gate refuses to accept it
+at all. Its row expects a refusal, because the installed Towel shadows its
+`src/towel`; Towel refactoring its own source is the self-dogfood check.
+
+The decision also goes back to the maintainer when more than three projects
+are accepted in one release, or when a project's baseline timed out in this
+release and in the previous one; the gate refuses both. A project accepted in
+two consecutive releases still passes, and gets a fix task: pin its revision,
+raise its time limit or make its tests deterministic.
+
+For 2.0.2 the gate is `scripts/gate_2_0_2_exception.py`. When `just release`
+refuses only for such failures, run the gate from the clean release checkout,
+with 2.0.1's bundle for the timeout comparison, and then the rest of
+`just release`:
+
+```bash
+uv run --frozen python scripts/gate_2_0_2_exception.py EVIDENCE --previous PREVIOUS_EVIDENCE
+uv run --frozen python scripts/verify_release_visibility.py 2.0.2 --evidence EVIDENCE
+```
+
+The review still records each accepted project, under
+`reviewed_baseline_failures` when its baseline failed.
+
 Native records must come from the frozen source. Where an older command
 capture lacks its own source field, the bundle and review record its
 provenance alongside the independently source-bound matrix/corpus/self runs.
