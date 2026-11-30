@@ -113,8 +113,8 @@ explains each assumption and when to use `--strict`.
 
 ## Install
 
-**Release status: 2.0.1 (beta).** This README and the guides it links
-describe Towel 2.0.1. Run `towel --version` to see the version you have. Versions
+**Release status: 2.0.2 (beta).** This README and the guides it links
+describe Towel 2.0.2. Run `towel --version` to see the version you have. Versions
 before 2.0 have no relaxed mode (they behave as `--strict` does), no
 `--check` and no `[tool.towel]`. The
 [GitHub releases page](https://github.com/ericeallen/towel/releases) lists every
@@ -199,18 +199,18 @@ for both modes, with and without type checking.
 ## Contributing and security
 
 Contributors can start with
-[development setup and checks](https://github.com/ericeallen/towel/blob/v2.0.1/CONTRIBUTING.md).
+[development setup and checks](https://github.com/ericeallen/towel/blob/v2.0.2/CONTRIBUTING.md).
 Report security issues through the
-[security policy](https://github.com/ericeallen/towel/blob/v2.0.1/SECURITY.md).
+[security policy](https://github.com/ericeallen/towel/blob/v2.0.2/SECURITY.md).
 
 ## License
 
-Towel is licensed under the [Apache License 2.0](https://github.com/ericeallen/towel/blob/v2.0.1/LICENSE);
+Towel is licensed under the [Apache License 2.0](https://github.com/ericeallen/towel/blob/v2.0.2/LICENSE);
 its source files carry Eric Allen copyright headers.
 
 ## Releases
 
-The [changelog](https://github.com/ericeallen/towel/blob/v2.0.1/CHANGELOG.md)
+The [changelog](https://github.com/ericeallen/towel/blob/v2.0.2/CHANGELOG.md)
 describes the user-visible changes in this version and in each earlier one.
 The [GitHub releases page](https://github.com/ericeallen/towel/releases) lists
 the published versions with their release notes and artifacts, and

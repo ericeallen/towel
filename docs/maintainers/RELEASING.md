@@ -2,9 +2,10 @@
 
 [Maintainers' records](README.md) · [Documentation index](../README.md)
 
-The [2.0.1 changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md#201)
-lists the fixes to helper naming, refactoring reports and project configuration
-in this release. It also describes how to reproduce the source distribution. The
+The [2.0.2 changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md#202)
+lists the fixes in this release: a `warnings.warn` moved into a helper keeps
+naming the caller its `stacklevel` names, a refusal's remedy links the published
+documentation, and a cross-module reuse counts only the files it rewrites. The
 [GitHub releases](https://github.com/ericeallen/towel/releases) record which
 versions have been published and, from 1.732 on, how each was validated. The
 [readiness report](PRODUCTION_READINESS.md) keeps the dated preparation and

@@ -10,17 +10,29 @@ release numbers; see the
 
 ## [Unreleased]
 
+## [2.0.2]
+
 ### Fixed
 
 - A `warnings.warn` call that Towel moves into a helper keeps naming the caller
   its `stacklevel` names: Towel raises the literal by one, and writes
-  `stacklevel=2` where the call gave none. A block whose stacklevel it cannot
-  keep that way (a computed level, a call in a lambda or nested function, the
-  `warnings` module or `warn` passed, stored or used other than by a direct
-  call, a call that passes `stacklevel` on, a same-module callee that warns for
-  its caller, a helper in another module or an existing function) is left alone
-  with the new reason `unadjustable_stacklevel`. The corpus pins for
-  jsonschema, beautifulsoup4 and pluggy are gone.
+  `stacklevel=2` where the call gave none. It decides what refers to
+  `warnings` and `warn` from the module's bindings, not from their spelling,
+  so a name bound only to `warn` (`_warn = warnings.warn`) is adjusted too.
+  A block whose stacklevel it cannot keep that way is left alone with the new
+  reason `unadjustable_stacklevel`: a computed level or `skip_file_prefixes`;
+  a call in a lambda, comprehension or nested function; the `warnings` module
+  or `warn` passed, stored or used other than by a direct call; a name bound
+  to `warn` and to anything else, including a builtin, a dunder (Python binds
+  some, such as `__annotate__`, with no statement to show it) and a private
+  name under any spelling class name mangling gives it; a call that passes
+  `stacklevel` on; a call of a same-module function, class or lambda that warns
+  for its caller, or an attribute read of such a method or property; a helper
+  in another module or an existing function. Where `warn` or such a function
+  reaches a value other than a name, Towel moves no block of that module.
+  [Known limitations](docs/KNOWN_LIMITATIONS.md#warnings) gives the exact
+  conditions. The corpus pins for jsonschema, beautifulsoup4 and pluggy are
+  gone.
 - The remedy printed for `unproven_import`, and the reasons table on the
   website, link the published section on resolving import refusals instead of
   naming the repository file `docs/CROSS_MODULE.md`.

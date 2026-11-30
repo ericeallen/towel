@@ -12,6 +12,12 @@ For completed validation and publication records, see the
 The dated preparation and publication checkpoints below retain their original
 source identities, measurements and validation scope.
 
+## 2.0.2 preparation, November 30, 2026
+
+The [2.0.2 changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md#202)
+lists the three fixes reviewed for this patch. Its release campaign runs the
+corpus with every row pinned to a full commit.
+
 ## 2.0.1 preparation, November 26, 2026
 
 The [2.0.1 changelog](https://github.com/ericeallen/towel/blob/main/CHANGELOG.md#201)
