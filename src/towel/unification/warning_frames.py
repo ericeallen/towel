@@ -47,6 +47,7 @@ from typing import (
     TYPE_CHECKING,
     Dict,
     FrozenSet,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -58,7 +59,12 @@ from typing import (
 )
 from weakref import WeakKeyDictionary
 
-from .class_private import _TYPE_PARAMETERS
+from .class_private import (
+    _TYPE_PARAMETERS,
+    is_class_private,
+    mangling_prefix,
+    rewritten_identifiers,
+)
 from .exceptions import RefactoringError
 from .models import FunctionNode
 
@@ -277,6 +283,59 @@ def _combined(denotations: Sequence[Optional[Denotation]]) -> Optional[Denotatio
     return Denotation.UNKNOWN
 
 
+@dataclass(frozen=True)
+class _Spellings:
+    """Which identifiers of a module may name one variable, under class-private mangling.
+
+    In the body of ``class Widget`` the compiler stores ``__log`` as
+    ``_Widget__log`` (``class_private``), so ``__log`` there and
+    ``_Widget__log`` anywhere name one variable, and ``__log`` outside the
+    class another. The resolver also reads code no class of the module holds
+    yet (a helper before it is placed), so a private spelling stands for
+    itself and for every mangled form the module's classes give it; two
+    spellings are joined when those overlap.
+    """
+
+    prefixes: FrozenSet[str]
+    spellings_of: Mapping[str, FrozenSet[str]]
+    """Each name a spelling may stand for, with the module's spellings that may stand for it."""
+
+    def names(self, spelling: str) -> FrozenSet[str]:
+        """The names ``spelling`` may stand for, by where it is written."""
+        if not is_class_private(spelling):
+            return frozenset({spelling})
+        return frozenset({spelling} | {prefix + spelling for prefix in self.prefixes})
+
+    def sharing(self, spelling: str) -> FrozenSet[str]:
+        """``spelling`` and every spelling of the module that may name the variable it names."""
+        return frozenset({spelling}).union(
+            *(self.spellings_of.get(name, frozenset()) for name in self.names(spelling))
+        )
+
+    def closed(self, spellings: FrozenSet[str]) -> FrozenSet[str]:
+        return frozenset().union(*(self.sharing(spelling) for spelling in spellings))
+
+
+def _spellings_of(module: ast.AST, also: Iterable[str]) -> _Spellings:
+    """The module's ``_Spellings``, counting ``also`` (names bound by a star import) as spelled."""
+    nodes = list(ast.walk(module))
+    prefixes = frozenset(
+        prefix
+        for node in nodes
+        if isinstance(node, ast.ClassDef) and (prefix := mangling_prefix(node.name)) is not None
+    )
+    spelled = {name for node in nodes for name in rewritten_identifiers(node)} | set(also)
+    unmapped = _Spellings(prefixes, MappingProxyType({}))
+    spellings_of: Dict[str, Set[str]] = {}
+    for spelling in spelled:
+        for name in unmapped.names(spelling):
+            spellings_of.setdefault(name, set()).add(spelling)
+    return _Spellings(
+        prefixes,
+        MappingProxyType({name: frozenset(found) for name, found in spellings_of.items()}),
+    )
+
+
 def _bindings_of(module: ast.AST) -> WarningBindings:
     sources: Dict[str, List[Source]] = {}
     tracked_targets: Set[int] = set()
@@ -304,12 +363,19 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
         if other_star_import or _bound_before_the_module_runs(name):
             # A star import may rebind any name; a builtin is bound before any statement runs.
             found.append(None)
+    spellings = _spellings_of(module, sources)
+    joined: Dict[str, List[Source]] = {
+        spelling: [
+            source for other in spellings.sharing(spelling) for source in sources.get(other, ())
+        ]
+        for spelling in spellings.closed(frozenset(sources))
+    }
     names: Dict[str, Denotation] = {}
     while True:
         bindings = WarningBindings(MappingProxyType(dict(names)))
         resolved = {
             name: denotation
-            for name, found in sources.items()
+            for name, found in joined.items()
             if (
                 denotation := _combined(
                     [
@@ -330,7 +396,7 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
     )
     reached = _frame_counting_definitions(module, bindings)
     functions, constructors, counting_escapes = _with_aliases(
-        module, reached.functions, reached.constructors
+        module, reached.functions, reached.constructors, spellings
     )
     return WarningBindings(
         bindings.names,
@@ -422,12 +488,16 @@ def _all_names_bound_by(node: ast.AST) -> Iterator[str]:
 
 
 def _with_aliases(
-    module: ast.AST, functions: FrozenSet[str], constructors: FrozenSet[str]
+    module: ast.AST,
+    functions: FrozenSet[str],
+    constructors: FrozenSet[str],
+    spellings: _Spellings,
 ) -> Tuple[FrozenSet[str], FrozenSet[str], bool]:
     """Both sets with every name assigned one of them, and whether a function reaches anything else.
 
-    Calls are matched by name, so ``_deprecated = _raw_deprecated`` (the shape
-    ``merge_module_helpers`` leaves) makes ``_deprecated`` count too; a
+    Calls are matched by name, every spelling of it included (``__old`` in
+    ``class Widget`` is ``_Widget__old``), so ``_deprecated = _raw_deprecated``
+    (the shape ``merge_module_helpers`` leaves) makes ``_deprecated`` count too; a
     function passed as an argument, stored in a container or attribute, or
     wrapped (a ``functools.partial``) reaches calls no name shows, as ``warn``
     does. A class used as a value (a base, ``isinstance``, an annotation) is
@@ -435,6 +505,7 @@ def _with_aliases(
     outside the promise (KNOWN_LIMITATIONS, "Warnings").
     """
     walked = list(_walk([module], into_frames=True))
+    functions, constructors = spellings.closed(functions), spellings.closed(constructors)
     while True:
         uses = [
             (_read_name(node), _use(node, parent, in_class), parent)
@@ -443,12 +514,14 @@ def _with_aliases(
         ]
 
         def assigned(names: FrozenSet[str]) -> FrozenSet[str]:
-            return names | {
-                target
-                for name, use, parent in uses
-                if name in names and use is _Use.NAMED
-                for target in _targets(parent)
-            }
+            return names | spellings.closed(
+                frozenset(
+                    target
+                    for name, use, parent in uses
+                    if name in names and use is _Use.NAMED
+                    for target in _targets(parent)
+                )
+            )
 
         widened = (assigned(functions), assigned(constructors))
         if widened == (functions, constructors):

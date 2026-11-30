@@ -166,22 +166,24 @@ def _where(path: Path, attribution: Attribution) -> Tuple[str, Optional[str]]:
     return filename, None if holder is None else holder.name
 
 
-def _assert_same_frames(tmp_path: Path, outcome: _Outcome) -> None:
-    """Every warning names the same frame after as before.
+def _assert_same_frames(
+    tmp_path: Path, outcome: _Outcome, names: Sequence[str] = ("first", "second")
+) -> None:
+    """Every warning the functions ``names`` issue names the same frame after as before.
 
     Above the module the line must match too; inside it, line numbers move
     with any refactoring, so the frame is identified by its function.
     """
     original = tmp_path / "original.py"
-    before = [_where(original, a) for a in _attributions(original)]
-    after = [_where(outcome.path, a) for a in _attributions(outcome.path)]
+    before = [_where(original, a) for a in _attributions(original, names)]
+    after = [_where(outcome.path, a) for a in _attributions(outcome.path, names)]
     assert after == [
         (str(outcome.path.resolve()), name) if name is not None else (filename, None)
         for filename, name in before
     ], outcome.after
-    outside = [a for a in _attributions(original) if Path(a[0]) != original.resolve()]
+    outside = [a for a in _attributions(original, names) if Path(a[0]) != original.resolve()]
     assert outside == [
-        a for a in _attributions(outcome.path) if Path(a[0]) != outcome.path.resolve()
+        a for a in _attributions(outcome.path, names) if Path(a[0]) != outcome.path.resolve()
     ]
 
 
@@ -817,6 +819,106 @@ def test_the_compilers_annotate_function_stays_itself_where_warn_shadows_it(
         for module in (_load(tmp_path / "original.py"), _load(outcome.path))
     ]
     assert results[0] == results[1] == ((6, {"VERSION": int}), (5, {"VERSION": int}))
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+def _in_a_class(header: str, line: Callable[[str], str]) -> str:
+    """A module whose ``Widget.first`` and ``Widget.second`` hold ``line``, called by
+    ``call_first`` and ``call_second``, so a warning naming its caller names those.
+
+    The methods read ``self``, so their helper is a method of ``Widget`` too.
+    """
+    methods = "\n".join(
+        f"    def {name}(self, value):\n"
+        + textwrap.indent(_body(line(f"{name} is deprecated"), returned=returned), "    ")
+        for name, returned in (("first", "total + 1"), ("second", "total + 2"))
+    ).replace("value + 1", "value + self.base")
+    return (
+        f"import warnings\n\n\n{header}\n\n\nclass Widget:\n    base = 1\n\n{methods}\n\n"
+        "_WIDGET = Widget()\n\n\n"
+        "def call_first(value):\n    return _WIDGET.first(value)\n\n\n"
+        "def call_second(value):\n    return _WIDGET.second(value)\n"
+    )
+
+
+def test_a_private_name_written_in_a_class_is_the_mangled_name_when_warn_shadows_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In ``class Widget`` the name ``__log`` is ``_Widget__log``, a function of the module.
+
+    Taking ``__log = warnings.warn`` in another function for its only binding
+    would rewrite the method's ``__log(...)`` to ``_Widget__log(..., stacklevel=2)``,
+    which raises TypeError; a spelling that may name either is refused.
+    """
+    header = (
+        "def _Widget__log(label):\n    return 'logged:' + label\n\n\n"
+        "def unrelated():\n    __log = warnings.warn\n    __log('unrelated', stacklevel=2)\n"
+    )
+    source = _in_a_class(header, lambda m: f"msg = __log({m!r})").replace(
+        "return total + 1", "return (total + 1, msg)"
+    )
+    source = source.replace("return total + 2", "return (total + 2, msg)")
+    outcome = _refactored(tmp_path, source, caplog)
+    results = [
+        (module.call_first(1), module.call_second(1))
+        for module in (_load(tmp_path / "original.py"), _load(outcome.path))
+    ]
+    assert (
+        results[0]
+        == results[1]
+        == (
+            (6, "logged:first is deprecated"),
+            (7, "logged:second is deprecated"),
+        )
+    )
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
+
+
+def test_warn_bound_to_a_mangled_name_is_adjusted_where_the_class_spells_it_privately(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``_Widget__warn = warnings.warn`` is what ``__warn`` denotes inside ``class Widget``."""
+    source = _in_a_class(
+        "_Widget__warn = warnings.warn", lambda m: f"__warn({m!r}, DeprecationWarning, 2)"
+    )
+    outcome = _refactored(tmp_path, source, caplog)
+    _assert_moved_with_one_added_frame_under(outcome, "__warn", 2)
+    _assert_same_frames(tmp_path, outcome, ("call_first", "call_second"))
+
+
+def _assert_moved_with_one_added_frame_under(outcome: _Outcome, name: str, level: int) -> None:
+    moved = [
+        call
+        for helper in _helpers(outcome.after)
+        for call in ast.walk(helper)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name
+    ]
+    assert len(moved) == 1, outcome.after
+    assert _stacklevel(moved[0]) == level + 1, outcome.after
+
+
+MANGLED_CALLEES = {
+    "module-function-called-from-the-class": (
+        "def _Widget__deprecated(message):\n"
+        "    warnings.warn(message, DeprecationWarning, stacklevel=3)",
+        lambda m: f"__deprecated({m!r})",
+    ),
+    "private-method-called-by-its-mangled-name": (
+        "class _Old:\n    def __deprecated(self, message):\n"
+        "        warnings.warn(message, DeprecationWarning, stacklevel=3)\n\n\n_OLD = _Old()",
+        lambda m: f"_OLD._Old__deprecated({m!r})",
+    ),
+}
+"""A callee that names its caller's frame, called by a spelling its definition does not use."""
+
+
+@pytest.mark.parametrize("case", sorted(MANGLED_CALLEES))
+def test_a_callee_that_names_its_caller_is_refused_under_its_mangled_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str
+) -> None:
+    header, line = MANGLED_CALLEES[case]
+    outcome = _refactored(tmp_path, _in_a_class(header, line), caplog)
+    _assert_same_frames(tmp_path, outcome, ("call_first", "call_second"))
     assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
 
 
