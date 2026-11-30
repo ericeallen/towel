@@ -425,10 +425,11 @@ Towel ran, does not stop the release when all of these hold:
 2. No test that passed on the unmodified tree fails after Towel's changes, in
    any project or mode. A failure that appears only after Towel always goes to
    the maintainer.
-3. The verifier stays unedited. The acceptance goes through that release's own
-   gate, `scripts/gate_X_Y_Z_exception.py`, which checks 1 and 2 from the
-   records and lets the verifier make only the exact refusals the accepted
-   projects cause, each once.
+3. The verifier stays unedited. The acceptance goes through one reviewed gate,
+   `scripts/gate_pre_towel_failures.py`, which every release reuses. It checks
+   1 and 2 from the records, accepts only the record shapes the corpus harness
+   writes, read with the harness's own parsers, and lets the verifier make only
+   the exact refusals the accepted projects cause, each once.
 4. The release notes and RELEASE_LOG name every project accepted this way, and
    why: a chance failure, upstream randomness or a baseline timeout. The gate
    prints the list.
@@ -445,13 +446,15 @@ release and in the previous one; the gate refuses both. A project accepted in
 two consecutive releases still passes, and gets a fix task: pin its revision,
 raise its time limit or make its tests deterministic.
 
-For 2.0.2 the gate is `scripts/gate_pre_towel_failures.py`. When `just release`
-refuses only for such failures, run the gate from the clean release checkout,
-with 2.0.1's bundle for the timeout comparison, and then the rest of
-`just release`:
+When `just release` refuses only for such failures, run the gate from the clean
+release checkout, with the previous release's bundle for the timeout comparison,
+and then the rest of `just release`. The gate pins each release's previous
+bundle by sha256 in its `PREVIOUS` table; a release it has not served yet adds
+its row there first, reviewed with the gate. For 2.0.2, the previous release is
+2.0.1:
 
 ```bash
-uv run --frozen python scripts/gate_pre_towel_failures.py EVIDENCE --previous PREVIOUS_EVIDENCE
+uv run --frozen python scripts/gate_pre_towel_failures.py 2.0.2 EVIDENCE --previous PREVIOUS_EVIDENCE
 uv run --frozen python scripts/verify_release_visibility.py 2.0.2 --evidence EVIDENCE
 ```
 

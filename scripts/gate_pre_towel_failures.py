@@ -8,7 +8,7 @@
 # OF ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 
-"""Towel 2.0.2's gate for corpus failures that predate Towel, with the release verifier unedited.
+"""The release gate for corpus failures that predate Towel, with the release verifier unedited.
 
 The verifier refuses every corpus verdict it does not accept by itself. Under the standing rule in
 docs/maintainers/RELEASING.md ("Corpus failures that predate Towel"; Eric, 2026-11-29), a release may still
@@ -31,15 +31,17 @@ not account for, refuses.
 
 It refuses, for Eric to decide, what the rule leaves out: any towel-main verdict other than PASS,
 NO_CHANGE or its expected REFUSED, in either mode; more than three projects accepted; and a baseline
-timeout on a project whose baseline also timed out in the previous release (2.0.1, whose bundle is pinned
-here). Then it runs the verifier's own main() with exactly the refusals the accepted projects cause
+timeout on a project whose baseline also timed out in the previous release (whose bundle is pinned here
+in PREVIOUS, by release). Then it runs the verifier's own main() with exactly the refusals the accepted projects cause
 allowed, each in its own mode, each once: the verdict refusal, the harness exit refusal, and for a
 baseline that did not complete, the refusals of that one baseline phase.
 
 Run it from a clean checkout of the release commit with the frozen development environment
 (`uv sync --frozen --extra dev`):
 
-    uv run --frozen python scripts/gate_pre_towel_failures.py EVIDENCE --previous PREVIOUS_EVIDENCE
+    uv run --frozen python scripts/gate_pre_towel_failures.py VERSION EVIDENCE --previous PREVIOUS_EVIDENCE
+
+A release this gate has not served yet first adds its row to PREVIOUS, reviewed with the gate.
 
 It prints one line per check, then each accepted project with its reason, which the release notes and
 RELEASE_LOG must name, and exits 0 only if every check holds.
@@ -71,10 +73,22 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import ecosystem_check as ecosystem  # noqa: E402
 
-VERSION = "2.0.2"
-PREVIOUS_VERSION = "2.0.1"
-# 2.0.1's bundle as published (campaign commit fefa091), the record of which baselines timed out then.
-PREVIOUS_BUNDLE_SHA256 = "4dd2f2d9986600ed352edb479dd42f38003c6a8812f8833801a4eddee6d38d19"
+
+@dataclass(frozen=True)
+class PinnedRelease:
+    """A release's bundle as published, the record of which baselines timed out then."""
+
+    version: str
+    sha256: str
+
+
+# For each release this gate serves, the release before it.
+PREVIOUS: Mapping[str, PinnedRelease] = {
+    # 2.0.1's bundle as published (campaign commit fefa091).
+    "2.0.2": PinnedRelease(
+        "2.0.1", "4dd2f2d9986600ed352edb479dd42f38003c6a8812f8833801a4eddee6d38d19"
+    ),
+}
 GATE = "scripts/gate_pre_towel_failures.py"
 VERIFIER = "scripts/verify_release_evidence.py"
 
@@ -513,7 +527,10 @@ PREDATES: Mapping[
 
 
 def assess(
-    bundle: Bundle, previous: Bundle, exit_codes: Mapping[str, frozenset[int]]
+    bundle: Bundle,
+    previous: Bundle,
+    previous_version: str,
+    exit_codes: Mapping[str, frozenset[int]],
 ) -> Assessment:
     """Which corpus failures the standing rule accepts, and every check of it, from the records and each
     project's failure exit codes alone."""
@@ -551,7 +568,7 @@ def assess(
                 earlier = earlier_rows.get(name)
                 if earlier is not None and earlier.get("verdict") in PREDATES:
                     notes.append(
-                        f"{name} also failed before Towel in {PREVIOUS_VERSION} ({earlier_prefix}: "
+                        f"{name} also failed before Towel in {previous_version} ({earlier_prefix}: "
                         f"{earlier.get('verdict')}): file a fix task for it"
                     )
     projects = sorted({a.project for a in accepted})
@@ -577,7 +594,7 @@ def assess(
         findings.append(
             Finding(
                 not repeated,
-                f"{acceptance.mode} {acceptance.project}'s baseline timeout is not a repeat of {PREVIOUS_VERSION}'s "
+                f"{acceptance.mode} {acceptance.project}'s baseline timeout is not a repeat of {previous_version}'s "
                 f"(timed out there in: {repeated or 'none'}); a repeat goes to Eric",
             )
         )
@@ -748,7 +765,7 @@ def gate(
     evidence: Path,
     previous: Path,
     version: str,
-    previous_sha256: str,
+    pinned: PinnedRelease,
 ) -> list[Finding]:
     """Every check of the rule and of the verifier's run, in order; the release may proceed only if all hold."""
     findings: list[Finding] = []
@@ -759,14 +776,16 @@ def gate(
     earlier = Bundle(previous)
     record(
         Finding(
-            earlier.sha256 == previous_sha256,
-            f"previous bundle is {PREVIOUS_VERSION}'s, sha256 {previous_sha256[:8]} (got {earlier.sha256[:8]})",
+            earlier.sha256 == pinned.sha256,
+            f"previous bundle is {pinned.version}'s, sha256 {pinned.sha256[:8]} (got {earlier.sha256[:8]})",
         )
     )
     bundle = Bundle(evidence)
     print(f"     bundle {evidence}, sha256 {bundle.sha256}", flush=True)
     try:
-        assessment = assess(bundle, earlier, failure_exit_codes(repo, bundle.validation_commit))
+        assessment = assess(
+            bundle, earlier, pinned.version, failure_exit_codes(repo, bundle.validation_commit)
+        )
     except Exception as error:
         record(Finding(False, f"read the corpus records ({type(error).__name__}: {error})"))
         return findings
@@ -817,11 +836,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("evidence", type=Path, help="2.0.2's release-evidence.json")
+    parser.add_argument("version", help="the release's version, one of PREVIOUS")
+    parser.add_argument("evidence", type=Path, help="the release's release-evidence.json")
     parser.add_argument(
-        "--previous", type=Path, required=True, help=f"{PREVIOUS_VERSION}'s release-evidence.json"
+        "--previous", type=Path, required=True, help="the previous release's release-evidence.json"
     )
     args = parser.parse_args(argv)
+    pinned = PREVIOUS.get(args.version)
+    if pinned is None:
+        report(
+            Finding(
+                False,
+                f"{args.version} has no pinned previous release: add its row to PREVIOUS in {GATE}",
+            ),
+            [],
+        )
+        return 1
     repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").decode().strip())
     findings: list[Finding] = []
 
@@ -862,8 +892,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         repo,
         args.evidence.expanduser().resolve(),
         args.previous.expanduser().resolve(),
-        VERSION,
-        PREVIOUS_BUNDLE_SHA256,
+        args.version,
+        pinned,
     )
     for finding in checkout_findings(repo, "after the verifier"):
         record(finding)

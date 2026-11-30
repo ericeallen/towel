@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from scripts import gate_pre_towel_failures as exception_gate
+from scripts.gate_pre_towel_failures import PinnedRelease
 from scripts.ecosystem_check import TREE
 from scripts import verify_release_evidence as verifier
 from tests.test_release_evidence_gate import VERSION, Bundle, build_bundle
@@ -226,7 +227,9 @@ def run_gate(bundle: Bundle, previous: Bundle) -> list[exception_gate.Finding]:
     bundle.save()
     previous.save()
     sha = hashlib.sha256(previous.path.read_bytes()).hexdigest()
-    return exception_gate.gate(verifier, bundle.repo, bundle.path, previous.path, VERSION, sha)
+    return exception_gate.gate(
+        verifier, bundle.repo, bundle.path, previous.path, VERSION, PinnedRelease("2.0.1", sha)
+    )
 
 
 def failed(findings: Sequence[exception_gate.Finding]) -> list[str]:
@@ -417,7 +420,7 @@ def test_an_unpinned_previous_bundle_refuses(bundle: Bundle, previous: Bundle) -
     bundle.save()
     previous.save()
     findings = exception_gate.gate(
-        verifier, bundle.repo, bundle.path, previous.path, VERSION, "0" * 64
+        verifier, bundle.repo, bundle.path, previous.path, VERSION, PinnedRelease("2.0.1", "0" * 64)
     )
     assert any("previous bundle is 2.0.1's" in w for w in failed(findings))
 
@@ -689,3 +692,17 @@ def test_a_baseline_error_record_out_of_shape_blocks(
     baseline_error(bundle, "relaxed", "beta")
     change_row(bundle, "relaxed", "beta", change)
     assert blocks(run_gate(bundle, previous), "beta", "BASELINE_ERROR", why)
+
+
+def test_a_release_with_no_pinned_previous_release_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    evidence = str(tmp_path / "release-evidence.json")
+    assert exception_gate.main(["9.9.9", evidence, "--previous", evidence]) == 1
+    assert "9.9.9 has no pinned previous release" in capsys.readouterr().out
+
+
+def test_2_0_2_compares_with_2_0_1_as_published() -> None:
+    assert exception_gate.PREVIOUS["2.0.2"] == PinnedRelease(
+        "2.0.1", "4dd2f2d9986600ed352edb479dd42f38003c6a8812f8833801a4eddee6d38d19"
+    )
