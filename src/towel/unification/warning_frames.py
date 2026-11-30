@@ -761,7 +761,8 @@ def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings)
     ``warn_explicit`` or a name that may be one of them must be a direct call
     of ``warnings.warn`` in their own frame with a literal stacklevel Towel can
     raise by one; no other call may pass a ``stacklevel`` or reach a function of
-    the module that counts frames above itself; nothing is moved from a module
+    the module that counts frames above itself, nor may an attribute read of
+    one's name (a property runs where it is read); nothing is moved from a module
     where ``warn`` escapes into values; and at most one call may use stacklevel
     1, which after the move names the line of the helper call.
     """
@@ -784,7 +785,20 @@ def stacklevel_refusal(statements: Sequence[ast.AST], bindings: WarningBindings)
     if statements and bindings.escapes:
         # Not only a call: reading a property, an operator or iteration may run it.
         return "warnings.warn reaches a value elsewhere in the module, and any code may reach it"
+    adjusted_callees = {
+        id(node.func)
+        for node in _all_nodes(statements)
+        if isinstance(node, ast.Call) and id(node) in adjusted
+    }
     for node in _all_nodes(statements):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and node.attr in bindings.frame_counting
+            and id(node) not in adjusted_callees
+        ):
+            # A method's name read, called or not: a property's getter runs on the read.
+            return "a function or property the code reads warns about a frame above it"
         if not isinstance(node, ast.Call) or id(node) in adjusted:
             continue
         if any(k.arg == "stacklevel" for k in node.keywords):

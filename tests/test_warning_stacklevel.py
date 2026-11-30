@@ -989,6 +989,13 @@ UNNAMED = {
         lambda m: f"_ = (_WIDGET.old, {m!r})",
         2,
     ),
+    # Read into a name, which escapes nothing: the read itself runs the getter.
+    "property-read": (
+        "class _Widget:\n    @property\n    def old(self):\n"
+        "        message = 'old'\n        WARN\n\n\n_WIDGET = _Widget()\n",
+        lambda m: f"_ = _WIDGET.old\n_ = {m!r}",
+        2,
+    ),
     "classmethod": (
         "class _Old:\n    @classmethod\n    def make(cls, message):\n        WARN\n",
         lambda m: f"_Old.make({m!r})",
