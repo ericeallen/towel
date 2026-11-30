@@ -17,6 +17,7 @@ verifier and independent raw-output comparisons, including under python -O.
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -171,6 +172,11 @@ def artifacts(bundle: Bundle, *, extra_metadata: bytes = b"") -> tuple[str, str]
 
 @pytest.fixture
 def bundle(tmp_path: Path) -> Bundle:
+    return build_bundle(tmp_path)
+
+
+def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bundle:
+    """A complete bundle the verifier accepts, its corpus every project in ``projects``, all PASS."""
     repo = tmp_path / "repo"
     repo.mkdir()
     initial = {
@@ -179,8 +185,8 @@ def bundle(tmp_path: Path) -> Bundle:
         "README.md": b"Synthetic release gate fixture\n",
         "tests/test_example.py": b"def test_example(): pass\n",
         "pyproject.toml": f'[project]\nname="code-towel"\nversion="{VERSION}"\n'.encode(),
-        "scripts/ecosystem/manifest.toml": (
-            "[[" + 'project]]\nname="example"\nrev="' + "a" * 40 + '"\n'
+        "scripts/ecosystem/manifest.toml": "".join(
+            "[[" + f'project]]\nname="{name}"\nrev="' + "a" * 40 + '"\n' for name in projects
         ).encode(),
     }
     for name, data in initial.items():
@@ -392,16 +398,19 @@ def bundle(tmp_path: Path) -> Bundle:
     )
     # The release runs the corpus in both modes: relaxed, the default, and strict.
     for prefix, mode in (("corpus", "relaxed"), ("corpus-strict", "strict")):
-        row = {
-            "name": "example",
-            "commit": "a" * 40,
-            "verdict": "PASS",
-            "fallback": "",
-            "towel_mode": mode,
-            "baseline": {"returncode": 0, "log": "/logs/example-before.log"},
-            "after": {"returncode": 0, "log": "/logs/example-after.log"},
-            "refactor": {"returncode": 0, "log": "/logs/example-refactor.log"},
-        }
+        rows = [
+            {
+                "name": name,
+                "commit": "a" * 40,
+                "verdict": "PASS",
+                "fallback": "",
+                "towel_mode": mode,
+                "baseline": {"returncode": 0, "log": f"/logs/{name}-before.log"},
+                "after": {"returncode": 0, "log": f"/logs/{name}-after.log"},
+                "refactor": {"returncode": 0, "log": f"/logs/{name}-refactor.log"},
+            }
+            for name in projects
+        ]
         result.write(
             f"{prefix}-report/summary.json",
             {
@@ -409,14 +418,18 @@ def bundle(tmp_path: Path) -> Bundle:
                 "typing_mode": "default",
                 "towel_mode": mode,
                 "candidate": {"sha256": wheel},
-                "counts": {"PASS": 1},
-                "results": [row],
+                "counts": {"PASS": len(rows)},
+                "results": rows,
             },
         )
-        result.write(f"{prefix}-report/example.json", row)
-        for phase in ("before", "after", "refactor"):
-            result.write(f"{prefix}-logs/example-{phase}.log", SUMMARY)
-        result.write(f"{prefix}.log", "PASS example files=1 refactor=1.0s\n")
+        for row in rows:
+            name = gate.text(row["name"])
+            result.write(f"{prefix}-report/{name}.json", row)
+            for phase in ("before", "after", "refactor"):
+                result.write(f"{prefix}-logs/{name}-{phase}.log", SUMMARY)
+        result.write(
+            f"{prefix}.log", "".join(f"PASS {name} files=1 refactor=1.0s\n" for name in projects)
+        )
         result.write(f"{prefix}-command.json", {"commit": commit, "started": START})
         result.write(f"{prefix}-exit.json", {"status": 0, "oom_killed": False, "finished": FINISH})
         result.write(
