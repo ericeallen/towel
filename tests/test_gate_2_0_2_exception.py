@@ -303,6 +303,26 @@ def test_a_failure_in_a_retest_after_towel_blocks(bundle: Bundle, previous: Bund
     assert any("isolated retest" in w for w in failed(run_gate(bundle, previous)))
 
 
+def test_a_failure_in_the_relaxed_strict_check_blocks(bundle: Bundle, previous: Bundle) -> None:
+    broken(bundle, "relaxed", "alpha")
+    prefix = MODES["relaxed"]
+    bundle.write(
+        f"{prefix}-logs/alpha-strict-after.log",
+        pytest_log(KNOWN_FAILURE, CHANCE_XFAIL, "FAILED tests/test_core.py::test_new", passed=17),
+    )
+    row = verifier.table(bundle.read(f"{prefix}-report/alpha.json"))
+    row["strict_check"] = {
+        "verdict": "BROKEN",
+        "after": {
+            "returncode": 1,
+            "log": "/logs/alpha-strict-after.log",
+            "cwd": "/work/alpha-ready",
+        },
+    }
+    set_row(bundle, "relaxed", row, {})
+    assert any("strict check" in w for w in failed(run_gate(bundle, previous)))
+
+
 def test_more_than_three_projects_go_to_eric(bundle: Bundle, previous: Bundle) -> None:
     for name in ("alpha", "beta", "gamma", "delta"):
         broken(bundle, "strict", name)

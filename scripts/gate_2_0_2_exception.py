@@ -17,10 +17,11 @@ way it does. From the bundle's own records it decides, in each mode, which failu
 
 - BASELINE_ERROR: the suite on the unmodified clone did not complete, and Towel never ran there (no
   refactor or after phase, no changed file).
-- BROKEN: in every before/after pair the records hold (the first run, and any isolated or full retest),
-  the test count is the same, the skips are the same, and every test the after run lists as failed,
-  errored, xfailed or xpassed the before run lists the same way; and some pair lists a test before that
-  it does not list after. So nothing that passed on the unmodified tree fails after Towel.
+- BROKEN: in every before/after pair the records hold (the first run, any isolated or full
+  retest, and in relaxed mode the strict check), the test count is the same, the skips are the
+  same, and every test the after run lists as failed, errored, xfailed or xpassed the before run
+  lists the same way; and some pair lists a test before that it does not list after. So nothing
+  that passed on the unmodified tree fails after Towel.
 
 It refuses, for Eric to decide, what the rule leaves out: any towel-main verdict other than PASS,
 NO_CHANGE or its expected REFUSED, in either mode; more than three projects accepted; and a baseline
@@ -294,6 +295,17 @@ def predates_broken(
                     phase_table(full.get("after"), "full after"),
                 )
             )
+    # In relaxed mode the harness also refactors the tree strictly and reruns the suite: that is a run
+    # after Towel too, compared with the same baseline.
+    strict_check = row.get("strict_check")
+    if isinstance(strict_check, dict) and strict_check.get("after") is not None:
+        pairs.append(
+            (
+                "strict check",
+                phase_table(row.get("baseline"), "baseline"),
+                phase_table(strict_check.get("after"), "strict check after"),
+            )
+        )
     only_before: set[tuple[str, str]] = set()
     for label, before_phase, after_phase in pairs:
         before_tree, after_tree = str(before_phase.get("cwd")), str(after_phase.get("cwd"))
@@ -372,9 +384,8 @@ def assess(bundle: Bundle, previous: Bundle) -> Assessment:
             what = f"{mode} {name}/{verdict} predates Towel"
             try:
                 acceptance = PREDATES[verdict](bundle, mode, prefix, name, row)
-            except (
-                Exception
-            ) as error:  # a record that does not show it leaves the failure to the verifier
+            # A record that does not show it leaves the failure to the verifier, which refuses it.
+            except Exception as error:
                 findings.append(
                     Finding(False, f"{what}: no ({type(error).__name__}: {error}); goes to Eric")
                 )
