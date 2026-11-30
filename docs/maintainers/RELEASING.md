@@ -445,13 +445,13 @@ release and in the previous one; the gate refuses both. A project accepted in
 two consecutive releases still passes, and gets a fix task: pin its revision,
 raise its time limit or make its tests deterministic.
 
-For 2.0.2 the gate is `scripts/gate_2_0_2_exception.py`. When `just release`
+For 2.0.2 the gate is `scripts/gate_pre_towel_failures.py`. When `just release`
 refuses only for such failures, run the gate from the clean release checkout,
 with 2.0.1's bundle for the timeout comparison, and then the rest of
 `just release`:
 
 ```bash
-uv run --frozen python scripts/gate_2_0_2_exception.py EVIDENCE --previous PREVIOUS_EVIDENCE
+uv run --frozen python scripts/gate_pre_towel_failures.py EVIDENCE --previous PREVIOUS_EVIDENCE
 uv run --frozen python scripts/verify_release_visibility.py 2.0.2 --evidence EVIDENCE
 ```
 

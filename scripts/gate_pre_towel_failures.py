@@ -39,7 +39,7 @@ baseline that did not complete, the refusals of that one baseline phase.
 Run it from a clean checkout of the release commit with the frozen development environment
 (`uv sync --frozen --extra dev`):
 
-    uv run --frozen python scripts/gate_2_0_2_exception.py EVIDENCE --previous PREVIOUS_EVIDENCE
+    uv run --frozen python scripts/gate_pre_towel_failures.py EVIDENCE --previous PREVIOUS_EVIDENCE
 
 It prints one line per check, then each accepted project with its reason, which the release notes and
 RELEASE_LOG must name, and exits 0 only if every check holds.
@@ -75,7 +75,7 @@ VERSION = "2.0.2"
 PREVIOUS_VERSION = "2.0.1"
 # 2.0.1's bundle as published (campaign commit fefa091), the record of which baselines timed out then.
 PREVIOUS_BUNDLE_SHA256 = "4dd2f2d9986600ed352edb479dd42f38003c6a8812f8833801a4eddee6d38d19"
-GATE = "scripts/gate_2_0_2_exception.py"
+GATE = "scripts/gate_pre_towel_failures.py"
 VERIFIER = "scripts/verify_release_evidence.py"
 
 # Eric, 2026-11-29 (AKB 20261129T1928-3b2z): "towel-main? Our own project? That should not have

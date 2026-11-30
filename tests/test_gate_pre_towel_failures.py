@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import gate_2_0_2_exception as exception_gate
+from scripts import gate_pre_towel_failures as exception_gate
 from scripts.ecosystem_check import TREE
 from scripts import verify_release_evidence as verifier
 from tests.test_release_evidence_gate import VERSION, Bundle, build_bundle
