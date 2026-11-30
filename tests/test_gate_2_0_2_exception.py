@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from scripts import gate_2_0_2_exception as exception_gate
+from scripts.ecosystem_check import TREE
 from scripts import verify_release_evidence as verifier
 from tests.test_release_evidence_gate import VERSION, Bundle, build_bundle
 
@@ -391,8 +392,70 @@ def test_the_suite_tally_counts_tests_that_ran_and_accounts_for_its_listing() ->
     )
     suite = exception_gate.Suite.parse(log, "/work/x")
     assert suite.ran == 9 and suite.skipped == 2
-    assert suite.listed == {("FAILED", "<tree>/t.py::a"), ("XFAIL", "t.py::b")}
+    assert suite.listed == {("FAILED", f"{TREE}/t.py::a"), ("XFAIL", "t.py::b")}
     with pytest.raises(ValueError, match="does not account"):
         exception_gate.Suite.parse(log.replace("XFAIL t.py::b - flaky\n", ""), "/work/x")
     with pytest.raises(ValueError, match="0 final tallies"):
         exception_gate.Suite.parse("collected 3 items\nTIMEOUT\n", "/work/x")
+
+
+def blocks(findings: Sequence[exception_gate.Finding], name: str, verdict: str, why: str) -> bool:
+    """The gate refused ``name``'s failure for ``why``, and the verifier, allowed nothing for it, refused."""
+    return (
+        any(f"{name}/{verdict} predates Towel: no" in w and why in w for w in failed(findings))
+        and not verifier_exit(findings).ok
+    )
+
+
+SPACED_BEFORE = "FAILED tests/test_api.py::test_parse[same - before]"
+SPACED_AFTER = "FAILED tests/test_api.py::test_parse[same - after]"
+
+
+def test_a_regression_hidden_by_a_spaced_parametrized_sibling_blocks(
+    bundle: Bundle, previous: Bundle
+) -> None:
+    # test_parse[same - after] passed on the unmodified tree and fails after Towel.
+    broken(
+        bundle,
+        "strict",
+        "alpha",
+        before=pytest_log(SPACED_BEFORE, CHANCE_XFAIL, passed=18),
+        after=pytest_log(SPACED_AFTER),
+    )
+    assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", "listed only after")
+
+
+def test_the_suite_reads_whole_node_ids_and_only_whole_tree_paths() -> None:
+    log = (
+        "== short test summary info ==\n"
+        "FAILED /work/x/t.py::a[same - b] - boom\n"
+        "FAILED /work/x/t.py::a[same - c] - boom - again\n"
+        "FAILED /work/x-ready/t.py::z - boom\n"
+        "== 3 failed, 5 passed in 3.50s ==\n"
+    )
+    assert exception_gate.Suite.parse(log, "/work/x").listed == {
+        ("FAILED", f"{TREE}/t.py::a[same - b]"),
+        ("FAILED", f"{TREE}/t.py::a[same - c]"),
+        ("FAILED", "/work/x-ready/t.py::z"),
+    }
+
+
+SUBTEST_AFTER = (
+    "collected\n==== short test summary info ====\n"
+    f"{KNOWN_FAILURE} - reason\nSUBFAIL tests/test_core.py::test_sub - reason\n"
+    "==== 1 failed, 19 passed, 1 subtests failed in 1.00s ====\n"
+)
+
+
+def test_a_failure_in_a_tally_word_the_gate_does_not_read_blocks(
+    bundle: Bundle, previous: Bundle
+) -> None:
+    broken(bundle, "strict", "alpha", after=SUBTEST_AFTER)
+    assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", "subtests failed")
+
+
+@pytest.mark.parametrize("words", ["1 subtests failed", "2 rerun", "1 subtests xfailed"])
+def test_the_suite_refuses_a_tally_word_it_does_not_account_for(words: str) -> None:
+    log = f"== short test summary info ==\n== 5 passed, {words} in 3.50s ==\n"
+    with pytest.raises(ValueError, match="does not account for"):
+        exception_gate.Suite.parse(log, "/work/x")

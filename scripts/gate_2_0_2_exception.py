@@ -58,6 +58,12 @@ import sys
 from types import ModuleType
 from typing import Literal
 
+# Run as a script, the gate imports the harness from the checkout it checks, and leaves no bytecode there.
+if not __package__:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import ecosystem_check as ecosystem  # noqa: E402
+
 VERSION = "2.0.2"
 PREVIOUS_VERSION = "2.0.1"
 # 2.0.1's bundle as published (campaign commit fefa091), the record of which baselines timed out then.
@@ -147,14 +153,16 @@ def phase_table(value: object, what: str) -> Mapping[str, object]:
     return value
 
 
-# Outcomes of tests that ran; "deselected", "warnings" and subtest counts are not tests that ran.
+# Outcomes of tests that ran; "deselected", "warnings" and passed subtests are not tests that ran, and
+# none of them is a failure. Any other word (a failed subtest, a rerun) the tally does not account for.
 RAN = frozenset({"passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed"})
+NOT_RUN = frozenset({"deselected", "warning", "warnings", "subtests passed"})
 TALLY = re.compile(
     r"^=* ?(\d+ [a-z]+(?: [a-z]+)?(?:, \d+ [a-z]+(?: [a-z]+)?)*) in [\d.]+s(?: \([\d:]+\))?(?: =*)?$",
     re.MULTILINE,
 )
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-LISTED = re.compile(r"^(FAILED|ERROR|XFAIL|XPASS) (\S+)", re.MULTILINE)
+LISTED = re.compile(r"^(FAILED|ERROR|XFAIL|XPASS) (.+)$", re.MULTILINE)
 LISTED_TALLY = {
     "FAILED": ("failed",),
     "ERROR": ("error", "errors"),
@@ -168,7 +176,8 @@ class Suite:
     """A pytest run as its log reports it: the final tally and each test its -ra summary lists."""
 
     counts: Mapping[str, int]
-    listed: frozenset[tuple[str, str]]  # (status, test id), the run's tree written as <tree>
+    # (status, node id), with the tree the run was in written as ecosystem.TREE
+    listed: frozenset[tuple[str, str]]
 
     @staticmethod
     def parse(log: str, tree: str) -> Suite:
@@ -184,10 +193,15 @@ class Suite:
         for item in tallies[0].split(", "):
             number, word = item.split(" ", 1)
             counts[word] = counts.get(word, 0) + int(number)
-        found = LISTED.findall(summary)
-        listed = frozenset(
-            (status, test.replace(tree, "<tree>") if tree else test) for status, test in found
-        )
+        unread = sorted(set(counts) - RAN - NOT_RUN)
+        if unread:
+            raise ValueError(f"the gate does not account for these tally words: {unread}")
+        # The harness's own reading of a listed id: the whole node id, its tree as a whole path component.
+        found = [
+            (status, ecosystem._without_tree(ecosystem._node_id(rest), tree))
+            for status, rest in LISTED.findall(summary)
+        ]
+        listed = frozenset(found)
         # The listing must account for the tally, or a parse that missed lines would compare as equal.
         for status, words in LISTED_TALLY.items():
             if sum(1 for s, _ in found if s == status) != sum(counts.get(w, 0) for w in words):
