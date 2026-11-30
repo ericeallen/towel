@@ -16,7 +16,7 @@ with each refusal it causes allowed once; any other refuses, as does every towel
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import hashlib
 from pathlib import Path
 
@@ -92,9 +92,37 @@ def set_row(bundle: Bundle, mode: str, row: dict[str, object], logs: Mapping[str
         bundle.review(review)
 
 
+def phase(log: str, cwd: str = "", returncode: int = 0) -> dict[str, object]:
+    """A phase as the harness records it (``Phase``, through ``dataclasses.asdict``)."""
+    return {
+        "returncode": returncode,
+        "seconds": 1.0,
+        "summary": "",
+        "log": f"/logs/{log}",
+        "timed_out": False,
+        "cwd": cwd,
+    }
+
+
+def strict_check(
+    name: str, verdict: str, *, tested: bool = False, returncode: int = 1
+) -> dict[str, object]:
+    """A relaxed row's strict check: a strict refactor, and if it ``tested`` a change, the suite after it."""
+    return {
+        "verdict": verdict,
+        "refactor": phase(f"{name}-strict-refactor.log", f"/work/{name}-ready"),
+        "after": (
+            phase(f"{name}-strict-after.log", f"/work/{name}-ready", returncode) if tested else None
+        ),
+        "changed_files": int(tested),
+        "detail": "",
+    }
+
+
 def broken(
     bundle: Bundle, mode: str, name: str, before: str = BROKEN_BEFORE, after: str = BROKEN_AFTER
 ) -> None:
+    """A BROKEN row whose suite fails the same way before and after; in relaxed mode, after a strict refactor too."""
     set_row(
         bundle,
         mode,
@@ -106,20 +134,42 @@ def broken(
             "fallback": "",
             "towel_mode": mode,
             "changed_files": 1,
-            "baseline": {
-                "returncode": 1,
-                "log": f"/logs/{name}-before.log",
-                "cwd": f"/work/{name}",
-            },
-            "refactor": {"returncode": 0, "log": f"/logs/{name}-refactor.log"},
-            "after": {
-                "returncode": 1,
-                "log": f"/logs/{name}-after.log",
-                "cwd": f"/work/{name}-ready",
-            },
+            "baseline": phase(f"{name}-before.log", f"/work/{name}", 1),
+            "refactor": phase(f"{name}-refactor.log", f"/work/{name}-ready"),
+            "after": phase(f"{name}-after.log", f"/work/{name}-ready", 1),
+            "strict_check": (
+                strict_check(name, "BROKEN", tested=True) if mode == "relaxed" else None
+            ),
         },
-        {f"{name}-before.log": before, f"{name}-after.log": after},
+        {
+            f"{name}-before.log": before,
+            f"{name}-after.log": after,
+            f"{name}-strict-refactor.log": "Applied 1 refactoring\n",
+            f"{name}-strict-after.log": after,
+        },
     )
+
+
+def change_row(
+    bundle: Bundle,
+    mode: str,
+    name: str,
+    change: Callable[[dict[str, object]], object],
+    logs: Mapping[str, str] | None = None,
+) -> None:
+    row = verifier.table(bundle.read(f"{MODES[mode]}-report/{name}.json"))
+    change(row)
+    set_row(bundle, mode, row, logs or {})
+
+
+def phase_of(row: Mapping[str, object], *path: str) -> dict[str, object]:
+    """The phase at ``path`` in ``row``, itself rather than a copy, for a test to change."""
+    value: object = row
+    for key in path:
+        assert isinstance(value, dict)
+        value = value[key]
+    assert isinstance(value, dict)
+    return value
 
 
 def baseline_error(
@@ -296,8 +346,8 @@ def test_a_failure_in_a_retest_after_towel_blocks(bundle: Bundle, previous: Bund
     bundle.write(
         f"{prefix}-logs/alpha-retest.json",
         {
-            "before": {"log": "/logs/alpha-retest-before.log", "cwd": "/work/alpha"},
-            "after": {"log": "/logs/alpha-retest-after.log", "cwd": "/work/alpha-ready"},
+            "before": phase("alpha-retest-before.log", "/work/alpha"),
+            "after": phase("alpha-retest-after.log", "/work/alpha-ready"),
             "full": None,
         },
     )
@@ -311,16 +361,12 @@ def test_a_failure_in_the_relaxed_strict_check_blocks(bundle: Bundle, previous: 
         f"{prefix}-logs/alpha-strict-after.log",
         pytest_log(KNOWN_FAILURE, CHANCE_XFAIL, "FAILED tests/test_core.py::test_new", passed=17),
     )
-    row = verifier.table(bundle.read(f"{prefix}-report/alpha.json"))
-    row["strict_check"] = {
-        "verdict": "BROKEN",
-        "after": {
-            "returncode": 1,
-            "log": "/logs/alpha-strict-after.log",
-            "cwd": "/work/alpha-ready",
-        },
-    }
-    set_row(bundle, "relaxed", row, {})
+    change_row(
+        bundle,
+        "relaxed",
+        "alpha",
+        lambda row: row.update(strict_check=strict_check("alpha", "BROKEN", tested=True)),
+    )
     assert any("strict check" in w for w in failed(run_gate(bundle, previous)))
 
 
@@ -459,3 +505,169 @@ def test_the_suite_refuses_a_tally_word_it_does_not_account_for(words: str) -> N
     log = f"== short test summary info ==\n== 5 passed, {words} in 3.50s ==\n"
     with pytest.raises(ValueError, match="does not account for"):
         exception_gate.Suite.parse(log, "/work/x")
+
+
+def set_phase(*path: str, **fields: object) -> Callable[[dict[str, object]], object]:
+    return lambda row: phase_of(row, *path).update(fields)
+
+
+CRASHED = {"returncode": -11}
+TIMED_OUT = {"returncode": -9, "timed_out": True}
+TIMEOUT_AFTER = BROKEN_AFTER + "TIMEOUT\n"
+NO_LOGS: Mapping[str, str] = {}
+
+
+def strict(verdict: str, **fields: object) -> Callable[[dict[str, object]], object]:
+    tested = verdict not in {"NO_CHANGE", "REFACTOR_FAILED"}
+    return lambda row: row.update(
+        strict_check=strict_check("alpha", verdict, tested=tested) | fields
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "why", "logs"),
+    [
+        (set_phase("refactor", returncode=1), "refactor", NO_LOGS),
+        (set_phase("refactor", **TIMED_OUT), "refactor", NO_LOGS),
+        (
+            set_phase("refactor", **TIMED_OUT),
+            "refactor",
+            {"alpha-refactor.log": "Refactoring\nTIMEOUT\n"},
+        ),
+        (lambda row: phase_of(row, "refactor").pop("timed_out"), "refactor", NO_LOGS),
+        (lambda row: row.update(changed_files=0), "changed", NO_LOGS),
+        (lambda row: row.update(changed_files=True), "changed", NO_LOGS),
+        (set_phase("after", **CRASHED), "first run", NO_LOGS),
+        (set_phase("after", **TIMED_OUT), "first run", NO_LOGS),
+        (set_phase("after", **TIMED_OUT), "first run", {"alpha-after.log": TIMEOUT_AFTER}),
+        (set_phase("after", returncode=2), "first run", NO_LOGS),
+        (set_phase("after", returncode="1"), "first run", NO_LOGS),
+        (set_phase("baseline", returncode=0), "first run", NO_LOGS),
+        (lambda row: phase_of(row, "after").pop("timed_out"), "first run", NO_LOGS),
+        (lambda row: row.update(after=None), "after", NO_LOGS),
+        (lambda row: row.update(strict_check=None), "strict check", NO_LOGS),
+        (strict("NO_CHANGE"), "strict check", NO_LOGS),
+        (strict("REFACTOR_FAILED"), "strict check", NO_LOGS),
+        (
+            strict("REFACTOR_FAILED", refactor=phase("alpha-strict-refactor.log", returncode=1)),
+            "strict check",
+            NO_LOGS,
+        ),
+        (
+            strict(
+                "AFTER_ERROR",
+                after=phase("alpha-strict-after.log", "/work/alpha-ready", returncode=-11),
+            ),
+            "strict check",
+            NO_LOGS,
+        ),
+        (strict("BROKEN", changed_files=0), "strict check", NO_LOGS),
+        (strict("PASS", after=None), "strict check", NO_LOGS),
+        (set_phase("strict_check", "refactor", returncode=1), "strict check", NO_LOGS),
+        (set_phase("strict_check", "after", **CRASHED), "strict check", NO_LOGS),
+    ],
+)
+def test_a_run_after_towel_that_did_not_complete_blocks(
+    bundle: Bundle,
+    previous: Bundle,
+    change: Callable[[dict[str, object]], object],
+    why: str,
+    logs: Mapping[str, str],
+) -> None:
+    broken(bundle, "relaxed", "alpha")
+    change_row(bundle, "relaxed", "alpha", change, logs)
+    assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", why)
+
+
+def retest(bundle: Bundle, prefix: str, *, full: bool = True) -> dict[str, object]:
+    """A retest of the test that differed, alone and in the whole suite, as the harness records it."""
+    bundle.write(f"{prefix}-logs/alpha-retest-before.log", pytest_log(CHANCE_XFAIL, passed=0))
+    bundle.write(f"{prefix}-logs/alpha-retest-after.log", pytest_log(passed=1))
+    record: dict[str, object] = {
+        "before": phase("alpha-retest-before.log", "/work/alpha"),
+        "after": phase("alpha-retest-after.log", "/work/alpha-ready"),
+        "full": None,
+    }
+    if full:
+        bundle.write(f"{prefix}-logs/alpha-retest-full-before.log", BROKEN_BEFORE)
+        bundle.write(f"{prefix}-logs/alpha-retest-full-after.log", BROKEN_AFTER)
+        record["full"] = {
+            "before": phase("alpha-retest-full-before.log", "/work/alpha", 1),
+            "after": phase("alpha-retest-full-after.log", "/work/alpha-ready", 1),
+        }
+    return record
+
+
+def test_a_complete_record_of_every_run_passes(bundle: Bundle, previous: Bundle) -> None:
+    broken(bundle, "relaxed", "alpha")
+    bundle.write("corpus-logs/alpha-strict-after.log", BROKEN_BEFORE)
+    change_row(
+        bundle,
+        "relaxed",
+        "alpha",
+        lambda row: row.update(strict_check=strict_check("alpha", "PASS", tested=True)),
+    )
+    bundle.write("corpus-logs/alpha-retest.json", retest(bundle, "corpus"))
+    assert failed(run_gate(bundle, previous)) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "fields"),
+    [
+        (("after",), CRASHED),
+        (("before",), TIMED_OUT),
+        (("full", "after"), CRASHED),
+        (("full", "after"), TIMED_OUT),
+        (("full", "before"), {"returncode": 0}),
+    ],
+)
+def test_a_retest_that_did_not_complete_blocks(
+    bundle: Bundle, previous: Bundle, path: tuple[str, ...], fields: Mapping[str, object]
+) -> None:
+    broken(bundle, "strict", "alpha")
+    record = retest(bundle, "corpus-strict")
+    phase_of(record, *path).update(fields)
+    bundle.write("corpus-strict-logs/alpha-retest.json", record)
+    assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", "retest")
+
+
+def test_a_repeated_timeout_the_flag_omits_goes_to_eric(bundle: Bundle, previous: Bundle) -> None:
+    baseline_error(previous, "strict", "beta")
+    baseline_error(bundle, "relaxed", "beta")
+    change_row(bundle, "relaxed", "beta", lambda row: phase_of(row, "baseline").pop("timed_out"))
+    assert blocks(run_gate(bundle, previous), "beta", "BASELINE_ERROR", "timed_out")
+
+
+@pytest.mark.parametrize("where", ["bundle", "previous"])
+@pytest.mark.parametrize(
+    ("flag", "log"),
+    [(False, TIMEOUT_LOG), (True, "collected 20 items\n........\n")],
+)
+def test_a_timeout_whose_marks_disagree_refuses(
+    bundle: Bundle, previous: Bundle, where: str, flag: bool, log: str
+) -> None:
+    # The harness marks a timeout with the flag, exit -9 and a TIMEOUT line together.
+    baseline_error(previous, "strict", "beta")
+    baseline_error(bundle, "relaxed", "beta")
+    baseline_error(
+        bundle if where == "bundle" else previous, "relaxed", "beta", log=log, timed_out=flag
+    )
+    assert any("the timeout marks disagree" in w for w in failed(run_gate(bundle, previous)))
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda row: row.update(changed_files=False), "changed_files"),
+        (set_phase("baseline", log="/logs/gamma-before.log"), "log"),
+    ],
+)
+def test_a_baseline_error_record_out_of_shape_blocks(
+    bundle: Bundle,
+    previous: Bundle,
+    change: Callable[[dict[str, object]], object],
+    why: str,
+) -> None:
+    baseline_error(bundle, "relaxed", "beta")
+    change_row(bundle, "relaxed", "beta", change)
+    assert blocks(run_gate(bundle, previous), "beta", "BASELINE_ERROR", why)

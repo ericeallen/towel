@@ -405,9 +405,17 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
                 "verdict": "PASS",
                 "fallback": "",
                 "towel_mode": mode,
-                "baseline": {"returncode": 0, "log": f"/logs/{name}-before.log"},
-                "after": {"returncode": 0, "log": f"/logs/{name}-after.log"},
-                "refactor": {"returncode": 0, "log": f"/logs/{name}-refactor.log"},
+                "baseline": {
+                    "returncode": 0,
+                    "log": f"/logs/{name}-before.log",
+                    "timed_out": False,
+                },
+                "after": {"returncode": 0, "log": f"/logs/{name}-after.log", "timed_out": False},
+                "refactor": {
+                    "returncode": 0,
+                    "log": f"/logs/{name}-refactor.log",
+                    "timed_out": False,
+                },
             }
             for name in projects
         ]

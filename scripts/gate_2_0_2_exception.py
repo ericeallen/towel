@@ -17,11 +17,17 @@ way it does. From the bundle's own records it decides, in each mode, which failu
 
 - BASELINE_ERROR: the suite on the unmodified clone did not complete, and Towel never ran there (no
   refactor or after phase, no changed file).
-- BROKEN: in every before/after pair the records hold (the first run, any isolated or full
-  retest, and in relaxed mode the strict check), the test count is the same, the skips are the
-  same, and every test the after run lists as failed, errored, xfailed or xpassed the before run
-  lists the same way; and some pair lists a test before that it does not list after. So nothing
-  that passed on the unmodified tree fails after Towel.
+- BROKEN: Towel's refactor completed and changed files, in relaxed mode so did the strict refactor, and
+  every test run the records hold (the first run before and after, any isolated or full retest, and in
+  relaxed mode the strict check's run) completed within its time with the exit status its tally requires.
+  In every before/after pair the test count is the same, the skips are the same, and every test the after
+  run lists as failed, errored, xfailed or xpassed the before run lists the same way; and some pair lists
+  a test before that it does not list after. So nothing that passed on the unmodified tree fails after
+  Towel.
+
+It accepts only records of the shape the harness writes, and reads them with the harness's own parsers;
+any field missing or of another type, any timeout whose marks disagree, any verdict or tally word it does
+not account for, refuses.
 
 It refuses, for Eric to decide, what the rule leaves out: any towel-main verdict other than PASS,
 NO_CHANGE or its expected REFUSED, in either mode; more than three projects accepted; and a baseline
@@ -55,6 +61,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tomllib
 from types import ModuleType
 from typing import Literal
 
@@ -105,7 +112,9 @@ class Bundle:
         data = evidence.read_bytes()
         self.sha256 = hashlib.sha256(data).hexdigest()
         self.root = evidence.parent
-        records = json.loads(data)["records"]
+        value = json.loads(data)
+        self.validation_commit = str(value["validation_commit"])
+        records = value["records"]
         if not isinstance(records, dict):
             raise TypeError("evidence records are not a JSON object")
         self.refs: dict[str, Mapping[str, object]] = {str(k): v for k, v in records.items()}
@@ -249,10 +258,107 @@ class Assessment:
     notes: tuple[str, ...]
 
 
-def predates_baseline_error(
-    bundle: Bundle, mode: Mode, prefix: str, name: str, row: Mapping[str, object]
-) -> Acceptance:
+def timed_out(phase: Mapping[str, object], log: str) -> bool:
+    """Whether the harness ended the phase at its timeout.
+
+    The harness marks a timeout three ways at once: the flag, exit -9, and a TIMEOUT line in the log. A record
+    whose marks disagree, or that lacks the flag, is refused. Exit -9 alone is a kill, not a timeout.
+    """
+    flag = phase.get("timed_out")
+    if not isinstance(flag, bool):
+        raise TypeError(f"timed_out is {flag!r}, not a bool")
+    marked = "TIMEOUT" in (line.strip() for line in log.splitlines())
+    if flag != marked or (flag and returncode(phase) != -9):
+        raise ValueError(
+            f"the timeout marks disagree: timed_out {flag}, exit {phase.get('returncode')}, "
+            f"TIMEOUT line {marked}"
+        )
+    return flag
+
+
+def returncode(phase: Mapping[str, object]) -> int:
+    status = phase.get("returncode")
+    if type(status) is not int:
+        raise TypeError(f"returncode is {status!r}, not an integer")
+    return status
+
+
+def changed_files(row: Mapping[str, object]) -> int:
+    count = row.get("changed_files")
+    if type(count) is not int:
+        raise TypeError(f"changed_files is {count!r}, not an integer")
+    return count
+
+
+def towel_ran(bundle: Bundle, prefix: str, phase: Mapping[str, object], what: str) -> None:
+    """``phase`` is a refactor that completed: exit 0, within its time, with a log."""
+    log = bundle.log(prefix, phase)
+    try:
+        completed = returncode(phase) == 0 and not timed_out(phase, log) and bool(log.strip())
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{what}: {error}") from error
+    if not completed:
+        raise ValueError(
+            f"{what} did not complete (exit {phase.get('returncode')}, timed out "
+            f"{phase.get('timed_out')}, log of {len(log.strip())} characters)"
+        )
+
+
+def completed_suite(
+    bundle: Bundle, prefix: str, phase: Mapping[str, object], exit_codes: frozenset[int]
+) -> Suite:
+    """The suite of a test phase that ran to completion, as the verifier's phase_outcome requires it:
+    within its time, a tally the harness reads as complete, and an exit status that tally requires (0 for a
+    passing suite, one of the project's failure exit codes for a failing one)."""
+    log = bundle.log(prefix, phase)
+    status = returncode(phase)
+    if timed_out(phase, log):
+        raise ValueError(f"timed out (exit {status})")
+    outcome = ecosystem._test_outcome(log)
+    if outcome is None:
+        raise ValueError(f"no completed test outcome (exit {status})")
+    if outcome.returncode and status not in exit_codes:
+        raise ValueError(f"the suite failed with exit {status}, not one of {sorted(exit_codes)}")
+    if not outcome.returncode and status != 0:
+        raise ValueError(f"the suite passed with exit {status}")
+    return Suite.parse(log, str(phase.get("cwd")))
+
+
+def failure_exit_codes(repo: Path, commit: str) -> dict[str, frozenset[int]]:
+    """Each corpus project's exit codes for a failing suite, from the manifest the verifier reads."""
+    manifest = tomllib.loads(
+        git(repo, "show", f"{commit}:scripts/ecosystem/manifest.toml").decode()
+    )
+    codes: dict[str, frozenset[int]] = {}
+    for project in manifest["project"]:
+        allowed = project.get("failure_exit_codes", [1])
+        if not isinstance(allowed, list) or not all(
+            type(code) is int and code > 0 for code in allowed
+        ):
+            raise TypeError(f"failure_exit_codes of {project['name']} is {allowed!r}")
+        codes[str(project["name"])] = frozenset(allowed)
+    return codes
+
+
+def baseline_of(name: str, row: Mapping[str, object]) -> Mapping[str, object]:
+    """The row's baseline, the one phase whose log the harness names for the project before Towel ran."""
     baseline = phase_table(row.get("baseline"), f"{name}'s baseline")
+    log = PurePosixPath(str(baseline.get("log"))).name
+    if log != f"{name}-before.log":
+        raise ValueError(f"the baseline log is {log!r}, not {name}-before.log")
+    return baseline
+
+
+def predates_baseline_error(
+    bundle: Bundle,
+    mode: Mode,
+    prefix: str,
+    name: str,
+    row: Mapping[str, object],
+    exit_codes: frozenset[int],
+) -> Acceptance:
+    baseline = baseline_of(name, row)
+    log = bundle.log(prefix, baseline)
     problems = [
         what
         for what, holds in (
@@ -262,33 +368,38 @@ def predates_baseline_error(
             ),
             ("Towel ran (a refactor phase is recorded)", row.get("refactor") is None),
             ("an after phase is recorded", row.get("after") is None),
-            ("files changed", row.get("changed_files") == 0),
-            ("the baseline log is empty", bool(bundle.log(prefix, baseline).strip())),
+            ("files changed", changed_files(row) == 0),
+            ("the baseline log is empty", bool(log.strip())),
         )
         if not holds
     ]
     if problems:
         raise ValueError("; ".join(problems))
-    timed_out = baseline.get("timed_out") is True
+    timeout = timed_out(baseline, log)
     seconds = baseline.get("seconds")
     seconds = f"{seconds:,.0f}" if isinstance(seconds, (int, float)) else seconds
     reason = (
         f"baseline timeout on the unmodified tree ({seconds} s); Towel never ran"
-        if timed_out
+        if timeout
         else f"baseline incomplete on the unmodified tree (exit {baseline.get('returncode')}); Towel never ran"
     )
-    return Acceptance(mode, name, "BASELINE_ERROR", reason, log_record(prefix, baseline), timed_out)
+    return Acceptance(mode, name, "BASELINE_ERROR", reason, log_record(prefix, baseline), timeout)
 
 
 def predates_broken(
-    bundle: Bundle, mode: Mode, prefix: str, name: str, row: Mapping[str, object]
+    bundle: Bundle,
+    mode: Mode,
+    prefix: str,
+    name: str,
+    row: Mapping[str, object],
+    exit_codes: frozenset[int],
 ) -> Acceptance:
+    baseline = baseline_of(name, row)
+    if changed_files(row) <= 0:
+        raise ValueError(f"Towel changed {row.get('changed_files')} files")
+    towel_ran(bundle, prefix, phase_table(row.get("refactor"), "refactor"), "the refactor")
     pairs: list[tuple[str, Mapping[str, object], Mapping[str, object]]] = [
-        (
-            "first run",
-            phase_table(row.get("baseline"), "baseline"),
-            phase_table(row.get("after"), "after"),
-        )
+        ("first run", baseline, phase_table(row.get("after"), "after"))
     ]
     retest = f"{prefix}-logs/{name}-retest.json"
     if retest in bundle.refs:
@@ -309,22 +420,42 @@ def predates_broken(
                     phase_table(full.get("after"), "full after"),
                 )
             )
-    # In relaxed mode the harness also refactors the tree strictly and reruns the suite: that is a run
-    # after Towel too, compared with the same baseline.
-    strict_check = row.get("strict_check")
-    if isinstance(strict_check, dict) and strict_check.get("after") is not None:
-        pairs.append(
-            (
-                "strict check",
-                phase_table(row.get("baseline"), "baseline"),
-                phase_table(strict_check.get("after"), "strict check after"),
-            )
+    # In relaxed mode the harness also refactors the tree strictly and, if that changed it, reruns the
+    # suite: a run after Towel too, compared with the same baseline. It records the check for every relaxed
+    # BROKEN row.
+    if mode == "strict":
+        if row.get("strict_check") is not None:
+            raise ValueError("a strict-mode row records a strict check")
+    else:
+        check = phase_table(row.get("strict_check"), "strict check")
+        towel_ran(
+            bundle,
+            prefix,
+            phase_table(check.get("refactor"), "strict check refactor"),
+            "strict check: the strict refactor",
         )
+        # Only a strict run that changed the tree and tested it is a record the gate accepts; any other
+        # verdict (NO_CHANGE, REFACTOR_FAILED, AFTER_ERROR) leaves no strict suite to compare, and refuses.
+        verdict = check.get("verdict")
+        if verdict not in {"PASS", "BROKEN"}:
+            raise ValueError(f"strict check: {verdict}, not a strict suite that ran after a change")
+        if changed_files(check) <= 0:
+            raise ValueError(f"strict check: {verdict}, yet it changed no file")
+        pairs.append(
+            ("strict check", baseline, phase_table(check.get("after"), "strict check after"))
+        )
+
+    def suite(label: str, side: str, phase: Mapping[str, object]) -> Suite:
+        try:
+            return completed_suite(bundle, prefix, phase, exit_codes)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{label}, {side}: {error}") from error
+
     only_before: set[tuple[str, str]] = set()
     for label, before_phase, after_phase in pairs:
         before_tree, after_tree = str(before_phase.get("cwd")), str(after_phase.get("cwd"))
-        before = Suite.parse(bundle.log(prefix, before_phase), before_tree)
-        after = Suite.parse(bundle.log(prefix, after_phase), after_tree)
+        before = suite(label, "before", before_phase)
+        after = suite(label, "after", after_phase)
         problems = [
             what
             for what, holds in (
@@ -358,24 +489,22 @@ def predates_broken(
     shown = ", ".join(f"{status} {test}" for status, test in sorted(only_before)[:5])
     more = f" and {len(only_before) - 5} more" if len(only_before) > 5 else ""
     reason = f"differs only on the unmodified tree, before Towel ran: {shown}{more}"
-    return Acceptance(
-        mode,
-        name,
-        "BROKEN",
-        reason,
-        log_record(prefix, phase_table(row.get("baseline"), "baseline")),
-        False,
-    )
+    return Acceptance(mode, name, "BROKEN", reason, log_record(prefix, baseline), False)
 
 
-PREDATES: Mapping[str, Callable[[Bundle, Mode, str, str, Mapping[str, object]], Acceptance]] = {
+PREDATES: Mapping[
+    str, Callable[[Bundle, Mode, str, str, Mapping[str, object], frozenset[int]], Acceptance]
+] = {
     "BASELINE_ERROR": predates_baseline_error,
     "BROKEN": predates_broken,
 }
 
 
-def assess(bundle: Bundle, previous: Bundle) -> Assessment:
-    """Which corpus failures the standing rule accepts, and every check of it, from the records alone."""
+def assess(
+    bundle: Bundle, previous: Bundle, exit_codes: Mapping[str, frozenset[int]]
+) -> Assessment:
+    """Which corpus failures the standing rule accepts, and every check of it, from the records and each
+    project's failure exit codes alone."""
     accepted: list[Acceptance] = []
     findings: list[Finding] = []
     notes: list[str] = []
@@ -397,7 +526,7 @@ def assess(bundle: Bundle, previous: Bundle) -> Assessment:
                 continue
             what = f"{mode} {name}/{verdict} predates Towel"
             try:
-                acceptance = PREDATES[verdict](bundle, mode, prefix, name, row)
+                acceptance = PREDATES[verdict](bundle, mode, prefix, name, row, exit_codes[name])
             # A record that does not show it leaves the failure to the verifier, which refuses it.
             except Exception as error:
                 findings.append(
@@ -428,10 +557,10 @@ def assess(bundle: Bundle, previous: Bundle) -> Assessment:
             for prefix, earlier_rows in previous_rows.items()
             if acceptance.project in earlier_rows
             and isinstance(earlier_rows[acceptance.project].get("baseline"), dict)
-            and phase_table(earlier_rows[acceptance.project]["baseline"], "baseline").get(
-                "timed_out"
+            and timed_out(
+                (baseline := phase_table(earlier_rows[acceptance.project]["baseline"], "baseline")),
+                previous.log(prefix, baseline),
             )
-            is True
         ]
         findings.append(
             Finding(
@@ -625,7 +754,7 @@ def gate(
     bundle = Bundle(evidence)
     print(f"     bundle {evidence}, sha256 {bundle.sha256}", flush=True)
     try:
-        assessment = assess(bundle, earlier)
+        assessment = assess(bundle, earlier, failure_exit_codes(repo, bundle.validation_commit))
     except Exception as error:
         record(Finding(False, f"read the corpus records ({type(error).__name__}: {error})"))
         return findings
