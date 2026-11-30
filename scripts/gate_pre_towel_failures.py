@@ -17,9 +17,10 @@ way it does. From the bundle's own records it decides, in each mode, which failu
 
 - BASELINE_ERROR: the suite on the unmodified clone did not complete, and Towel never ran there (no
   refactor or after phase, no changed file).
-- BROKEN: Towel's refactor completed and changed files, in relaxed mode so did the strict refactor, and
-  every test run the records hold (the first run before and after, any isolated or full retest, and in
-  relaxed mode the strict check's run) completed within its time with the exit status its tally requires.
+- BROKEN: Towel's refactor completed and changed files; in relaxed mode the strict refactor completed too,
+  and either changed nothing (no run after it) or changed files and its suite ran; and every test run the
+  records hold (the first run before and after, any isolated or full retest, and in relaxed mode the
+  strict check's run) completed within its time with the exit status its tally requires.
   In every before/after pair the test count is the same, the skips are the same, and every test the after
   run lists as failed, errored, xfailed or xpassed the before run lists the same way; and some pair lists
   a test before that it does not list after. So nothing that passed on the unmodified tree fails after
@@ -311,10 +312,10 @@ def returncode(phase: Mapping[str, object]) -> int:
     return status
 
 
-def changed_files(row: Mapping[str, object]) -> int:
-    count = row.get("changed_files")
+def changed_files(record: Mapping[str, object], what: str) -> int:
+    count = record.get("changed_files")
     if type(count) is not int:
-        raise TypeError(f"changed_files is {count!r}, not an integer")
+        raise TypeError(f"{what}: changed_files is {count!r}, not an integer")
     return count
 
 
@@ -394,7 +395,7 @@ def predates_baseline_error(
             ),
             ("Towel ran (a refactor phase is recorded)", row.get("refactor") is None),
             ("an after phase is recorded", row.get("after") is None),
-            ("files changed", changed_files(row) == 0),
+            ("files changed", changed_files(row, "the row") == 0),
             ("the baseline log is empty", bool(log.strip())),
         )
         if not holds
@@ -421,7 +422,7 @@ def predates_broken(
     exit_codes: frozenset[int],
 ) -> Acceptance:
     baseline = baseline_of(name, row)
-    if changed_files(row) <= 0:
+    if changed_files(row, "the row") <= 0:
         raise ValueError(f"Towel changed {row.get('changed_files')} files")
     towel_ran(bundle, prefix, phase_table(row.get("refactor"), "refactor"), "the refactor")
     pairs: list[tuple[str, Mapping[str, object], Mapping[str, object]]] = [
@@ -460,16 +461,29 @@ def predates_broken(
             phase_table(check.get("refactor"), "strict check refactor"),
             "strict check: the strict refactor",
         )
-        # Only a strict run that changed the tree and tested it is a record the gate accepts; any other
-        # verdict (NO_CHANGE, REFACTOR_FAILED, AFTER_ERROR) leaves no strict suite to compare, and refuses.
+        # Two shapes are accepted, every field checked: a strict refactor that changed the tree and whose
+        # suite ran after it, compared below; or one that completed and changed nothing (NO_CHANGE: zero
+        # files by the record's own count, and no run after it). Any other verdict (REFACTOR_FAILED,
+        # AFTER_ERROR) or combination refuses.
         verdict = check.get("verdict")
-        if verdict not in {"PASS", "BROKEN"}:
-            raise ValueError(f"strict check: {verdict}, not a strict suite that ran after a change")
-        if changed_files(check) <= 0:
-            raise ValueError(f"strict check: {verdict}, yet it changed no file")
-        pairs.append(
-            ("strict check", baseline, phase_table(check.get("after"), "strict check after"))
-        )
+        if verdict == "NO_CHANGE":
+            if (
+                changed_files(check, "strict check") != 0
+                or "after" not in check
+                or check["after"] is not None
+            ):
+                raise ValueError(
+                    f"strict check: NO_CHANGE, yet it changed {check.get('changed_files')!r} files "
+                    f"and its after is {check.get('after', 'missing')!r}"
+                )
+        elif verdict in {"PASS", "BROKEN"}:
+            if changed_files(check, "strict check") <= 0:
+                raise ValueError(f"strict check: {verdict}, yet it changed no file")
+            pairs.append(
+                ("strict check", baseline, phase_table(check.get("after"), "strict check after"))
+            )
+        else:
+            raise ValueError(f"strict check: {verdict}, not a completed strict refactor")
 
     def suite(label: str, side: str, phase: Mapping[str, object]) -> Suite:
         try:

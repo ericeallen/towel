@@ -567,7 +567,6 @@ def strict(verdict: str, **fields: object) -> Callable[[dict[str, object]], obje
         (lambda row: phase_of(row, "after").pop("timed_out"), "first run", NO_LOGS),
         (lambda row: row.update(after=None), "after", NO_LOGS),
         (lambda row: row.update(strict_check=None), "strict check", NO_LOGS),
-        (strict("NO_CHANGE"), "strict check", NO_LOGS),
         (strict("REFACTOR_FAILED"), "strict check", NO_LOGS),
         (
             strict("REFACTOR_FAILED", refactor=phase("alpha-strict-refactor.log", returncode=1)),
@@ -617,6 +616,40 @@ def retest(bundle: Bundle, prefix: str, *, full: bool = True) -> dict[str, objec
             "after": phase("alpha-retest-full-after.log", "/work/alpha-ready", 1),
         }
     return record
+
+
+def test_a_strict_check_that_changed_nothing_passes(bundle: Bundle, previous: Bundle) -> None:
+    broken(bundle, "relaxed", "alpha")
+    change_row(bundle, "relaxed", "alpha", strict("NO_CHANGE"))
+    assert failed(run_gate(bundle, previous)) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        set_phase("strict_check", verdict="NO_CHANGES"),
+        set_phase("strict_check", verdict="PASS"),
+        set_phase("strict_check", "refactor", returncode=1),
+        set_phase("strict_check", "refactor", returncode=-11),
+        set_phase("strict_check", "refactor", returncode=False),
+        set_phase("strict_check", "refactor", **TIMED_OUT),
+        set_phase("strict_check", "refactor", timed_out=0),
+        lambda row: phase_of(row, "strict_check", "refactor").pop("timed_out"),
+        lambda row: phase_of(row, "strict_check", "refactor").pop("returncode"),
+        set_phase("strict_check", changed_files=1),
+        set_phase("strict_check", changed_files=False),
+        lambda row: phase_of(row, "strict_check").pop("changed_files"),
+        set_phase("strict_check", after=phase("alpha-strict-after.log", "/work/alpha-ready", 1)),
+        lambda row: phase_of(row, "strict_check").pop("after"),
+    ],
+)
+def test_a_strict_check_that_changed_nothing_refuses_any_field_out_of_shape(
+    bundle: Bundle, previous: Bundle, change: Callable[[dict[str, object]], object]
+) -> None:
+    broken(bundle, "relaxed", "alpha")
+    change_row(bundle, "relaxed", "alpha", strict("NO_CHANGE"))
+    change_row(bundle, "relaxed", "alpha", change)
+    assert blocks(run_gate(bundle, previous), "alpha", "BROKEN", "strict check")
 
 
 def test_a_complete_record_of_every_run_passes(bundle: Bundle, previous: Bundle) -> None:
