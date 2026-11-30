@@ -768,9 +768,12 @@ def _is_function(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.FunctionDef) and node.name == name
 
 
-@pytest.mark.parametrize("name", ["print", "format", "__file__"])
+@pytest.mark.parametrize(
+    "name", ["print", "format", "__file__", "__annotate__", "__class__", "__qualname__"]
+)
 def test_a_name_bound_before_the_module_runs_may_be_that_binding(name: str) -> None:
-    """Builtins and the module's own globals are bindings no statement of the module shows."""
+    """Builtins, the globals import sets and the dunders the compiler binds are bindings no
+    statement of the module shows."""
     bindings = warning_bindings(
         ast.parse(f"import warnings\n\n\ndef unrelated():\n    {name} = warnings.warn\n")
     )
@@ -790,6 +793,31 @@ def test_a_star_import_of_warnings_binds_its_frame_free_names(name: str) -> None
         )
     )
     assert bindings.names.get(name) is Denotation.UNKNOWN
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="PEP 649 binds __annotate__ from 3.14")
+def test_the_compilers_annotate_function_stays_itself_where_warn_shadows_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An annotated module has a global ``__annotate__`` that no statement binds (PEP 649).
+
+    Taking ``__annotate__ = warnings.warn`` in one function for its only binding
+    would rewrite ``__annotate__(1)`` to ``__annotate__(1, stacklevel=2)``,
+    which raises TypeError; a name with both bindings is refused.
+    """
+    header = (
+        "import warnings\n\nVERSION: int = 1\n\n\ndef unrelated():\n"
+        "    __annotate__ = warnings.warn\n    __annotate__('unrelated', stacklevel=2)\n"
+    )
+    source = _pair(lambda m: "ann = __annotate__(1)", header=header, returned="(total, ann)")
+    source = source.replace("return (total, ann)", "return (total + 1, ann)", 1)
+    outcome = _refactored(tmp_path, source, caplog)
+    results = [
+        (module.first(1), module.second(1))
+        for module in (_load(tmp_path / "original.py"), _load(outcome.path))
+    ]
+    assert results[0] == results[1] == ((6, {"VERSION": int}), (5, {"VERSION": int}))
+    assert "unadjustable_stacklevel" in outcome.reasons, outcome.reasons
 
 
 # --- Callees reached through another name ---------------------------------------

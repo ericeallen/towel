@@ -137,16 +137,25 @@ Every other attribute (``deprecated`` and ``_deprecated`` count frames, and
 ``__dict__`` holds ``warn``) is treated as possibly ``warn``.
 """
 
-_BOUND_BEFORE_THE_MODULE_RUNS = frozenset(dir(builtins)) | frozenset(
-    {"__annotations__", "__builtins__", "__cached__", "__file__", "__path__"}
-)
-"""Names a module can read that no statement of it binds: builtins and the globals import sets.
+_BUILTINS = frozenset(dir(builtins))
 
-The resolver joins a name's bindings across every scope, which can only add
-doubt, so it is sound as long as it sees every binding; these are the ones
-the module's code does not show. A name bound locally in one function to
-``warn`` is still the builtin (or the import-set global) in another.
-"""
+
+def _bound_before_the_module_runs(name: str) -> bool:
+    """Whether code can read ``name`` though no statement of the module binds it.
+
+    The builtins, and every dunder: import sets ``__file__``, ``__path__`` and
+    the rest, and the compiler binds ``__annotate__`` and
+    ``__conditional_annotations__`` in an annotated module or class (PEP 649,
+    Python 3.14+), ``__class__`` in a method, ``__module__`` and
+    ``__qualname__`` in a class body, with more in each new version.
+
+    The resolver joins a name's bindings across every scope, which can only add
+    doubt, so it is sound as long as it sees every binding; these are the ones
+    the module's code does not show. A name bound locally in one function to
+    ``warn`` is still the builtin (or the compiler's binding) in another.
+    """
+    return name in _BUILTINS or (name.startswith("__") and name.endswith("__"))
+
 
 _WARN_FUNCTIONS: Mapping[str, Denotation] = MappingProxyType(
     {"warn": Denotation.WARN, "warn_explicit": Denotation.WARN_EXPLICIT}
@@ -292,7 +301,7 @@ def _bindings_of(module: ast.AST) -> WarningBindings:
             for name in _names_bound_by(node):
                 sources.setdefault(name, []).append(None)
     for name, found in sources.items():
-        if other_star_import or name in _BOUND_BEFORE_THE_MODULE_RUNS:
+        if other_star_import or _bound_before_the_module_runs(name):
             # A star import may rebind any name; a builtin is bound before any statement runs.
             found.append(None)
     names: Dict[str, Denotation] = {}
