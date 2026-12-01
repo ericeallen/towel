@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Extraction preserves the storage named by a class-private scope declaration."""
+"""Extraction preserves bindings that a class scope spells in two ways."""
 
 import ast
 from pathlib import Path
@@ -22,6 +22,29 @@ import pytest
 
 from tests.test_by_value_arguments import _assert_deferred_sites, _run_isolated
 from tests.test_cli_integration import invoke
+
+
+def _rewrite(tmp_path: Path, source: str, expected: str, strict: bool) -> Path:
+    project, output = tmp_path / "sample", tmp_path / "out"
+    project.mkdir()
+    (project / "program.py").write_text(source)
+    (project / "pyproject.toml").write_text('[project]\nname="example"\nversion="0"\n')
+    assert _run_isolated(project / "program.py") == (0, expected, "")
+    result = invoke(
+        [
+            "dry",
+            str(project),
+            str(output),
+            "--strict" if strict else "--no-strict",
+            "--no-types",
+            "--no-format",
+            "--no-interactive",
+        ]
+    )
+    assert result.status == 0, result.stderr
+    program = output / "program.py"
+    assert _run_isolated(program) == (0, expected, "")
+    return program
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -79,28 +102,12 @@ def test_a_store_using_the_other_spelling_of_a_declared_name_stays_at_its_site(
     source += indent(driver, driver_indent)
     if placement == "nested":
         source += "C.run()\n"
-    project, output = tmp_path / "sample", tmp_path / "out"
-    project.mkdir()
-    (project / "program.py").write_text(source)
-    (project / "pyproject.toml").write_text('[project]\nname="example"\nversion="0"\n')
     expected = "-3\nend\ndone\n" + ("-4\nend\ndone\n" if cluster else "") + "caught 5\n"
-    assert _run_isolated(project / "program.py") == (0, expected, "")
-    result = invoke(
-        [
-            "dry",
-            str(project),
-            str(output),
-            "--strict" if strict else "--no-strict",
-            "--no-types",
-            "--no-format",
-            "--no-interactive",
-        ]
-    )
-    assert result.status == 0, result.stderr
+    program = _rewrite(tmp_path, source, expected, strict)
     if cluster:
-        _assert_deferred_sites(output, {"first": "~2", "second": "~3"}, "result = {thunk}()")
-    program = output / "program.py"
-    assert _run_isolated(program) == (0, expected, "")
+        _assert_deferred_sites(
+            program.parent, {"first": "~2", "second": "~3"}, "result = {thunk}()"
+        )
     callers = {
         node.name: node
         for node in ast.walk(ast.parse(program.read_text()))
@@ -112,3 +119,23 @@ def test_a_store_using_the_other_spelling_of_a_declared_name_stays_at_its_site(
             for statement in callers[name].body
             for node in ast.walk(statement)
         ), ast.unparse(callers[name])
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize("parameter", [False, True], ids=["local", "parameter"])
+def test_a_helper_cannot_snapshot_the_slot_its_other_spelling_updates(
+    tmp_path: Path, strict: bool, parameter: bool
+) -> None:
+    source = "class C:\n"
+    for name, argument in (("first", "~2"), ("second", "~1.5")):
+        source += f"    def {name}(self{', __X=1' if parameter else ''}):\n"
+        if not parameter:
+            source += "        __X = 1\n"
+        source += f"""        _C__X = 5
+        result = {argument}
+        print(result, __X)
+        print('end')
+        print('done')
+"""
+    source += "C().first()\ntry:\n    C().second()\nexcept TypeError:\n    print('caught')\n"
+    _rewrite(tmp_path, source, "-3 5\nend\ndone\ncaught\n", strict)

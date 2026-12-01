@@ -2650,10 +2650,11 @@ admits stable module functions, classes and imports that the caller resolves.
 The prefix uses the intersection of the site proofs, subject to helper
 placement. Strict mode permits no external reads in that prefix. Both modes
 keep the order of an argument and any visible store. A declaration inside
-a class uses its compiled spelling. If a function declares a global or
-nonlocal and uses both its private and expanded spellings, extraction
-leaves the affected binding in place. For example, `global __X` and
-`_C__X = 5` inside class `C` refer to the same store.
+a class uses its compiled spelling. If a function uses both the private and
+expanded spellings of a binding, extraction leaves the affected binding
+in place. This applies to parameters and private locals as well as globals
+and nonlocals. For example, `global __X` and `_C__X = 5` inside class
+`C` refer to the same global.
 
 The compiler's scope classification distinguishes plain locals from closure
 cells. A hand-written walk would need to reproduce Python's rules for

@@ -378,24 +378,26 @@ def helper_declarations(
 ) -> Optional[Tuple[FrozenSet[str], FrozenSet[str]]]:
     """Which of the helper's spellings this site declares global or nonlocal.
 
-    In a class body, two spellings can designate one external binding. Moving
-    either spelling without its declaration would make it local to the helper;
-    moving the declaration alone could make it local to the caller. Leave both
-    in place when a site uses both spellings for a declared binding.
+    Python treats a private name and its explicitly mangled spelling as one
+    binding. A helper that separated them could snapshot a local before its
+    other spelling writes it, or separate an external store from its declaration.
+    Leave the binding at its site if the function uses both spellings.
     """
     names = function_names(function)
-    declared = names.declared_global | names.declared_nonlocal
     module = analyzer.analyzed_tree
-    if declared and module is not None:
-        owner = function_mangling_classes(module).get(function)
-        if owner is not None:
-            spellings = declared | names.bound.keys() | names.read.keys() | names.nested.keys()
-            for spelling in spellings:
-                stored = mangled(spelling, owner)
-                if stored != spelling and stored in spellings:
-                    aliases = {spelling, stored}
-                    if aliases & declared and aliases & mentioned:
-                        return None
+    owner = function_mangling_classes(module).get(function) if module is not None else None
+    if owner is not None:
+        spellings = (
+            names.declared_global
+            | names.declared_nonlocal
+            | names.bound.keys()
+            | names.read.keys()
+            | names.nested.keys()
+        )
+        for spelling in spellings:
+            stored = mangled(spelling, owner)
+            if stored != spelling and stored in spellings and {spelling, stored} & mentioned:
+                return None
     return names.declared_global & mentioned, names.declared_nonlocal & mentioned
 
 
