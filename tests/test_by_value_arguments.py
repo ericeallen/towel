@@ -33,6 +33,9 @@ import ast
 import contextlib
 import io
 import re
+import subprocess
+import sys
+from textwrap import indent
 from pathlib import Path
 from typing import Dict, List, Tuple
 from unittest.mock import call, patch
@@ -1581,15 +1584,72 @@ second(lambda: next(changes))
 """
 
 
+def _run_isolated(script: Path) -> tuple[int, str, str]:
+    # -I removes the script directory too. This project alone supplies its sibling modules.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='__main__')",
+            str(script.parent),
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def _assert_deferred_sites(output: Path, reads: dict[str, str]) -> None:
+    functions = {
+        node.name: node
+        for file in output.rglob("*.py")
+        for node in ast.walk(ast.parse(file.read_text()))
+        if isinstance(node, ast.FunctionDef)
+    }
+    shared = set()
+    for caller, read in reads.items():
+        (call,) = (
+            node
+            for node in ast.walk(functions[caller])
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and "extracted_func" in node.func.id
+        )
+        assert isinstance(call.func, ast.Name)
+        shared.add(call.func.id)
+        helper = functions[call.func.id]
+        (parameter,) = (
+            param.arg
+            for param, arg in zip(helper.args.args, call.args)
+            if isinstance(arg, ast.Lambda) and ast.unparse(arg.body) == read
+        )
+        assert any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == parameter
+            and not node.args
+            for node in ast.walk(helper)
+        ), ast.unparse(helper)
+    assert len(shared) == 1
+
+
 def _check_cell_reads(
-    tmp_path: Path, files: Dict[str, str], expected: str, strict: bool, *options: str
+    tmp_path: Path,
+    files: Dict[str, str],
+    expected: str,
+    strict: bool,
+    *options: str,
+    reads: dict[str, str] | None = None,
 ) -> None:
     source, output = tmp_path / "case", tmp_path / "out"
     source.mkdir()
     (source / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0"\n')
     for name, contents in files.items():
         (source / name).write_text(contents)
-    assert run_script(source / "sample.py") == (0, expected, "")
+    assert _run_isolated(source / "sample.py") == (0, expected, "")
     result = invoke(
         [
             "dry",
@@ -1603,7 +1663,12 @@ def _check_cell_reads(
         ]
     )
     assert result.status == 0, result.stderr
-    assert run_script(output / "sample.py") == (0, expected, "")
+    assert _run_isolated(output / "sample.py") == (0, expected, "")
+    if reads == {}:
+        # The nested nonlocal fixture is declined by the placement check.
+        assert not helper_calls((output / "sample.py").read_text())
+    else:
+        _assert_deferred_sites(output, reads or {"first": "n", "second": "n"})
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -1621,7 +1686,8 @@ def _check_cell_reads(
 def test_a_resumed_generator_changes_the_cell_before_the_helper_reads_it(
     tmp_path: Path, source: str, expected: str, strict: bool
 ) -> None:
-    _check_cell_reads(tmp_path, {"sample.py": source}, expected, strict)
+    reads = {"first": "(n, n)", "second": "other"} if source == _HANDLER_CELL else None
+    _check_cell_reads(tmp_path, {"sample.py": source}, expected, strict, reads=reads)
 
 
 def _cell_reader(name: str, initial: str, updates: str, body: str) -> str:
@@ -1674,7 +1740,9 @@ def test_a_four_site_helper_cannot_snapshot_a_joining_sites_cell(
     program = "".join(_cell_reader(name, "5", updates, body) for name, updates in sites.items())
     program += "first()\nsecond()\nthird()\nfourth()\n"
     expected = "start\nafter 17\nend\n" + "start\nafter 5\nend\n" * 3
-    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+    _check_cell_reads(
+        tmp_path, {"sample.py": program}, expected, strict, reads=dict.fromkeys(sites, "n")
+    )
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -1741,7 +1809,258 @@ def {name}(other):
 """
     program += "first(ValueError)\nsecond(ValueError)\n"
     expected = "start <class 'ValueError'>\nmatched\nstart <class 'TypeError'>\nmissed\n"
-    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+    _check_cell_reads(
+        tmp_path,
+        {"sample.py": program},
+        expected,
+        strict,
+        reads={"first": "(G, G)", "second": "other"},
+    )
+
+
+_GLOBAL_STORE = """\
+X = 0
+
+
+def get_x():
+    return X
+
+
+def record(*values):
+    print("record", *values)
+
+
+class C:
+    value = 7
+
+
+def first():
+    global X
+    X = 5
+    record(C.value)
+    print("end")
+    print("done")
+
+
+def second():
+    global X
+    X = 5
+    record(get_x())
+    print("end")
+    print("done")
+
+
+first()
+X = 0
+second()
+"""
+
+_DATA_READ = """\
+G = 1
+
+
+class C:
+    value = 7
+
+
+def record(*values):
+    print("record", *values)
+
+
+def bump():
+    global G
+    G = 2
+    return 10
+
+
+def first():
+    x = G
+    record(x, C.value)
+    print("end")
+    print("done")
+
+
+def second():
+    x = G
+    record(x, bump())
+    print("end")
+    print("done")
+
+
+first()
+second()
+"""
+
+_BUILTIN_READ = """\
+import builtins
+
+
+class C:
+    value = 7
+
+
+def fake(value):
+    return 99
+
+
+def record(x, value):
+    print("record", x(-7), value)
+
+
+def bump():
+    builtins.abs = fake
+    return 10
+
+
+def first():
+    x = abs
+    record(x, C.value)
+    print("end")
+    print("done")
+
+
+def second():
+    x = abs
+    record(x, bump())
+    print("end")
+    print("done")
+
+
+first()
+second()
+"""
+
+_PRIVATE_GLOBAL = """\
+class _Mutator__Error(ValueError):
+    pass
+
+
+class Mutator:
+    @staticmethod
+    def bump():
+        global __Error
+        __Error = TypeError
+
+
+def first(other):
+    print("start", _Mutator__Error)
+    Mutator.bump()
+    try:
+        raise TypeError("sample")
+    except (_Mutator__Error, _Mutator__Error):
+        print("matched")
+    except Exception:
+        print("missed")
+
+
+def second(other):
+    print("start", _Mutator__Error)
+    Mutator.bump()
+    try:
+        raise TypeError("sample")
+    except other:
+        print("matched")
+    except Exception:
+        print("missed")
+
+
+first(ValueError)
+second(ValueError)
+"""
+
+_RAISING_ARGUMENT = """\
+X = 0
+
+
+def first():
+    global X
+    X = 5
+    v = ~2
+    print(v)
+    print("end")
+    print("done")
+
+
+def second():
+    global X
+    X = 5
+    v = ~1.5
+    print(v)
+    print("end")
+    print("done")
+
+
+first()
+X = 0
+try:
+    second()
+except TypeError:
+    print("caught", X)
+"""
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize(
+    "program, expected, reads",
+    [
+        pytest.param(
+            _GLOBAL_STORE,
+            "record 7\nend\ndone\nrecord 5\nend\ndone\n",
+            {"first": "C.value", "second": "get_x()"},
+            id="global-write",
+        ),
+        pytest.param(
+            _DATA_READ,
+            "record 1 7\nend\ndone\nrecord 1 10\nend\ndone\n",
+            {"first": "C.value", "second": "bump()"},
+            id="module-read",
+        ),
+        pytest.param(
+            _DATA_READ.replace("G = 1\n", "", 1).replace(
+                "first()\nsecond()", "G = 1\nfirst()\nsecond()"
+            ),
+            "record 1 7\nend\ndone\nrecord 1 10\nend\ndone\n",
+            {"first": "C.value", "second": "bump()"},
+            id="late-module-read-control",
+        ),
+        pytest.param(
+            _BUILTIN_READ,
+            "record 7 7\nend\ndone\nrecord 7 10\nend\ndone\n",
+            {"first": "C.value", "second": "bump()"},
+            id="builtin-read",
+        ),
+        pytest.param(
+            _PRIVATE_GLOBAL,
+            "start <class '__main__._Mutator__Error'>\nmatched\nstart <class 'TypeError'>\nmissed\n",
+            {"first": "(_Mutator__Error, _Mutator__Error)", "second": "other"},
+            id="private-global",
+        ),
+        pytest.param(
+            _RAISING_ARGUMENT,
+            "-3\nend\ndone\ncaught 5\n",
+            {"first": "~2", "second": "~1.5"},
+            id="exception-order",
+        ),
+        pytest.param(
+            _GLOBAL_STORE.replace("    X = 5", "    if (X := 5) is None:\n        pass"),
+            "record 7\nend\ndone\nrecord 5\nend\ndone\n",
+            {"first": "C.value", "second": "get_x()"},
+            id="walrus-write",
+        ),
+        pytest.param(
+            "def outer():\n"
+            + indent(_GLOBAL_STORE.replace("global X", "nonlocal X"), "    ")
+            + "\nouter()\n",
+            "record 7\nend\ndone\nrecord 5\nend\ndone\n",
+            {},
+            id="nonlocal-write",
+        ),
+    ],
+)
+def test_a_shared_helper_preserves_argument_effect_order(
+    tmp_path: Path, strict: bool, program: str, expected: str, reads: dict[str, str]
+) -> None:
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict, reads=reads)
 
 
 # -- Relaxed companions of tests that pin strict mode's late lookups -------------

@@ -21,7 +21,7 @@ import ast
 import pytest
 
 from tests.test_helpers import function_def
-from towel.unification.thunk_inlining import inline_leading_thunks
+from towel.unification.thunk_inlining import ValuePolicy, inline_leading_thunks
 from towel.unification.substitution import Substitution
 
 
@@ -210,3 +210,34 @@ def test_missing_result_proof_stays_deferred() -> None:
 def test_statement_kinds_decide_what_is_evaluated_first(source: str, expected: set[str]) -> None:
     inlined, _ = _inline(source, "__param_0")
     assert inlined == expected
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+def test_a_nonlocal_store_precedes_an_argument_that_raises(strict: bool) -> None:
+    helper = function_def("def h(p):\n    nonlocal X\n    X = 5\n    return p()\n")
+    substitution, order = _substitution("p")
+    substitution.param_expressions["p"] = [
+        (index, ast.parse(expr, mode="eval").body) for index, expr in enumerate(("~2", "~1.5"))
+    ]
+    policy = ValuePolicy(any_result=not strict, plain_values=not strict)
+    assert inline_leading_thunks(helper, substitution, order, policy) == set()
+    assert "return p()" in ast.unparse(helper)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "x = 5",
+        "y = 1\n    y = 2",
+        "if x is None:\n        y = 1\n    y = 2",
+        "if (y := x) is None:\n        pass\n    y = 2",
+        "if x is None:\n        (x := 1)",
+        "global X\n    if x is None:\n        X: int = 1",
+        "global X\n    y = (X := 1)",
+    ],
+)
+def test_replacing_a_value_or_writing_shared_state_ends_the_prefix(prefix: str) -> None:
+    helper = function_def(f"def h(p, x):\n    {prefix}\n    return p()\n")
+    substitution, order = _substitution("p")
+    substitution.param_expressions["p"] = [(0, ast.parse("~1.5", mode="eval").body)]
+    assert not inline_leading_thunks(helper, substitution, order, ValuePolicy(plain_values=True))
