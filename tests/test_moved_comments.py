@@ -1040,7 +1040,8 @@ def test_a_helper_inside_the_enclosing_function_carries_its_comments(tmp_path: P
     helper = _helper_source(result)
     lines = helper.split("\n")
     comment = next(index for index, line in enumerate(lines) if "# scaled on purpose" in line)
-    assert lines[comment + 1].strip() == "total += value * scale  # type: ignore[operator]"
+    assert lines[comment + 1].strip() == "total += value * __param_0()  # type: ignore[operator]"
+    assert "lambda: scale" in result
     assert len(lines[comment]) - len(lines[comment].lstrip()) == len(lines[comment + 1]) - len(
         lines[comment + 1].lstrip()
     )

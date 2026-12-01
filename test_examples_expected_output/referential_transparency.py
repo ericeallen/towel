@@ -6,11 +6,11 @@ and don't accidentally capture or modify variables incorrectly.
 """
 
 
-def __extracted_func_5(value, multiplier, accumulator):
+def __extracted_func_5(value, multiplier, _param_0):
     processed = value * multiplier
     validated = processed > 0
     if validated:
-        accumulator.append(processed)
+        _param_0().append(processed)
     return processed
 
 
@@ -26,14 +26,14 @@ def __extracted_func_4(items, counter, _param_0):
     return counter
 
 
-def __extracted_func_3(data, outer_var, processor):
+def __extracted_func_3(data, _param_0, _param_1):
     inner_var = 50
     for item in data:
         # This block uses both outer_var and inner_var
-        step1 = item + outer_var
+        step1 = item + _param_0()
         step2 = step1 - inner_var
         step3 = step2 * 2  # Correct: uses step2
-        processor.add(step3)
+        _param_1().add(step3)
 
 
 def __extracted_func_2(data, cache, metrics, _param_0):
@@ -111,7 +111,7 @@ def accumulate_with_closure_v1(items, accumulator):
 
     def add_processed(value, multiplier):
         # Closure captures 'accumulator'
-        return __extracted_func_5(value, multiplier, accumulator)
+        return __extracted_func_5(value, multiplier, lambda: accumulator)
 
     results = [add_processed(item, 2) for item in items]
     return accumulator, results
@@ -123,7 +123,7 @@ def accumulate_with_closure_v2(items, accumulator):
 
     def add_processed(value, multiplier):
         # Same closure pattern
-        return __extracted_func_5(value, multiplier, accumulator)
+        return __extracted_func_5(value, multiplier, lambda: accumulator)
 
     results = [add_processed(item, 3) for item in items]
     return accumulator, results
@@ -157,7 +157,7 @@ def nested_scope_capture_v1(outer_data, processor):
 
     def inner_process(data):
         # Captures outer_var
-        __extracted_func_3(data, outer_var, processor)
+        __extracted_func_3(data, lambda: outer_var, lambda: processor)
 
     inner_process(outer_data)
     return processor.get_results()
@@ -200,7 +200,7 @@ def nested_scope_capture_valid_v1(outer_data, processor):
 
     def inner_process(data):
         # Captures outer_var
-        __extracted_func_3(data, outer_var, processor)
+        __extracted_func_3(data, lambda: outer_var, lambda: processor)
 
     inner_process(outer_data)
     return processor.get_results()
@@ -217,7 +217,7 @@ def nested_scope_capture_valid_v2(outer_data, processor):
 
     def inner_process(data):
         # Captures different outer_var
-        __extracted_func_3(data, outer_var, processor)
+        __extracted_func_3(data, lambda: outer_var, lambda: processor)
 
     inner_process(outer_data)
     return processor.get_results()

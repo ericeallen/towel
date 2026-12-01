@@ -507,12 +507,15 @@ def _immediate_thunk_calls(helper: ast.FunctionDef, names: frozenset[str]) -> bo
                 and not parent.keywords
             ):
                 return False
-            ancestor: Union[ast.AST, None] = parent
-            while ancestor is not None:
-                if isinstance(
+            child: ast.AST = parent
+            while (ancestor := parents.get(child)) is not None:
+                if isinstance(ancestor, ast.Lambda):
+                    # Its defaults run in the defining frame. Its body runs on call.
+                    if child is ancestor.body:
+                        return False
+                elif isinstance(
                     ancestor,
                     (
-                        ast.Lambda,
                         ast.ListComp,
                         ast.SetComp,
                         ast.DictComp,
@@ -523,7 +526,7 @@ def _immediate_thunk_calls(helper: ast.FunctionDef, names: frozenset[str]) -> bo
                     ),
                 ):
                     return False
-                ancestor = parents.get(ancestor)
+                child = ancestor
             observed.add(node.id)
     return observed == names
 
@@ -775,11 +778,12 @@ def _reported_exception(function: ast.AST, handler: ast.ExceptHandler) -> bool:
 def _stable_handler_inputs(
     module: ast.Module, caller: ast.FunctionDef, call: ast.Call, free: frozenset[str]
 ) -> bool:
-    """Prove every eager input already exists and keeps its binding throughout the block.
+    """Prove each input names an existing binding that stays fixed throughout the block.
 
     The generated closure takes no arguments. Its outer function binds its parameters
     on entry, assigns literals unconditionally, defines the closure and calls it.
-    With no nonlocal writer, taking those inputs by value preserves their lookups.
+    With no nonlocal writer, those names resolve alike by value and through
+    a supplier whose calls have already been checked against the original reads.
     """
     if _spelled_names(caller.args) or caller.decorator_list:
         return False
@@ -805,10 +809,13 @@ def _stable_handler_inputs(
                     available.add(name)
                 case _:
                     return False
-        return all(
-            isinstance(arg, ast.Name) and arg.id in free & available and arg.id != caller.name
-            for arg in call.args
-        ) and not any(isinstance(node, ast.Nonlocal) for node in ast.walk(caller))
+        stable = (free & available) - {caller.name}
+        for argument in call.args:
+            supplier = _retained_thunk(argument)
+            value = supplier.expression if supplier is not None else argument
+            if not (isinstance(value, ast.Name) and value.id in stable):
+                return False
+        return not any(isinstance(node, ast.Nonlocal) for node in ast.walk(caller))
     return False
 
 

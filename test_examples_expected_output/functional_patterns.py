@@ -6,8 +6,8 @@ map/filter/reduce patterns, and functional composition.
 """
 
 
-def __extracted_func_7(values, base_func, modifier, _param_0):
-    apply_modifier = lambda x: base_func(x, modifier, _param_0)
+def __extracted_func_7(values, _param_1, _param_2, _param_0):
+    apply_modifier = lambda x: _param_1()(x, _param_2(), _param_0)
     # Use partially applied function
     processed = list(map(apply_modifier, values))
     filtered = list(filter(lambda x: x > 100, processed))
@@ -15,8 +15,8 @@ def __extracted_func_7(values, base_func, modifier, _param_0):
     return {"processed": processed, "filtered": filtered, "count": len(filtered)}
 
 
-def __extracted_func_6(data, multiplier, _param_0):
-    transform = lambda x: x * multiplier + _param_0
+def __extracted_func_6(data, _param_1, _param_0):
+    transform = lambda x: x * _param_1() + _param_0
     filtered = filter(lambda x: x > 0, data)
     result = list(map(transform, filtered))
 
@@ -25,8 +25,8 @@ def __extracted_func_6(data, multiplier, _param_0):
     return []
 
 
-def __extracted_func_5(data, predicate, _param_0):
-    transformed = (item * _param_0 for item in data if predicate(item))
+def __extracted_func_5(data, _param_0, _param_1):
+    transformed = (item * _param_0 for item in data if _param_1()(item))
     filtered = (x for x in transformed if x > 10)
     squared = (x**2 for x in filtered)
     # Consume generator
@@ -72,8 +72,8 @@ def __extracted_func_2(data, filter_func, map_func, _param_0):
     return []
 
 
-def __extracted_func_1(data, f, g, h, _param_0):
-    compose = lambda x: h(g(f(x)))
+def __extracted_func_1(data, _param_3, _param_2, _param_1, _param_0):
+    compose = lambda x: _param_3()(_param_2()(_param_1()(x)))
 
     results = []
     for item in data:
@@ -100,13 +100,13 @@ def __extracted_func_0(data, make_validator, _param_0, make_transformer):
 def apply_transformation_v1(data, multiplier):
     """Version 1: Lambda with captured variable."""
     # Lambda that captures multiplier
-    return __extracted_func_6(data, multiplier, 10)
+    return __extracted_func_6(data, lambda: multiplier, 10)
 
 
 def apply_transformation_v2(data, multiplier):
     """Version 2: Different offset, same lambda pattern."""
     # Same pattern, different offset
-    return __extracted_func_6(data, multiplier, 20)
+    return __extracted_func_6(data, lambda: multiplier, 20)
 
 
 def reduce_with_lambda_a(values, initial, combiner):
@@ -190,25 +190,25 @@ def higher_order_function_d(data, threshold):
 def compose_functions_v1(data, f, g, h):
     """Version 1: Function composition."""
     # Compose functions
-    return __extracted_func_1(data, f, g, h, 2)
+    return __extracted_func_1(data, lambda: h, lambda: g, lambda: f, 2)
 
 
 def compose_functions_v2(data, f, g, h):
     """Version 2: Different multiplier, same composition."""
     # Same composition
-    return __extracted_func_1(data, f, g, h, 3)
+    return __extracted_func_1(data, lambda: h, lambda: g, lambda: f, 3)
 
 
 def partial_application_a(values, base_func, modifier):
     """Version A: Partial function application."""
     # Partial application
-    return __extracted_func_7(values, base_func, modifier, "config1")
+    return __extracted_func_7(values, lambda: base_func, lambda: modifier, "config1")
 
 
 def partial_application_b(values, base_func, modifier):
     """Version B: Different config, same partial application."""
     # Same partial application pattern
-    return __extracted_func_7(values, base_func, modifier, "config2")
+    return __extracted_func_7(values, lambda: base_func, lambda: modifier, "config2")
 
 
 def curry_functions_v1(data, operation, param1, param2):
@@ -232,10 +232,10 @@ def curry_functions_v2(data, operation, param1, param2):
 def generator_with_lambda_a(data, predicate):
     """Version A: Generator with lambda."""
     # Generator expression with lambda
-    return __extracted_func_5(data, predicate, 2)
+    return __extracted_func_5(data, 2, lambda: predicate)
 
 
 def generator_with_lambda_b(data, predicate):
     """Version B: Different multiplier, same generator pattern."""
     # Same generator pattern
-    return __extracted_func_5(data, predicate, 3)
+    return __extracted_func_5(data, 3, lambda: predicate)

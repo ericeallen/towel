@@ -9,11 +9,11 @@ Tests:
 """
 
 
-def __extracted_func_1(items, multiplier):
+def __extracted_func_1(items, _param_0):
     result = []
     for item in items:
         if item > 0:
-            result.append(item * multiplier)
+            result.append(item * _param_0())
     return result
 
 
@@ -59,7 +59,7 @@ def closure_a(multiplier):
     """Function that creates closure."""
 
     def process(items):
-        return __extracted_func_1(items, multiplier)
+        return __extracted_func_1(items, lambda: multiplier)
 
     return process
 
@@ -68,7 +68,7 @@ def closure_b(multiplier):
     """Function that creates closure (duplicate)."""
 
     def process(items):
-        return __extracted_func_1(items, multiplier)
+        return __extracted_func_1(items, lambda: multiplier)
 
     return process
 

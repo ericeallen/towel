@@ -348,6 +348,33 @@ def _run_handler_case(source: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run([sys.executable, "-I", "-c", source], capture_output=True, timeout=10)
 
 
+@pytest.mark.parametrize(
+    ("expression", "in_helper_frame"),
+    [("value", True), ("(lambda x=value: x)()", True), ("(lambda: value)()", False)],
+)
+def test_a_retained_handler_reads_a_supplier_in_the_helpers_frame(
+    expression: str, in_helper_frame: bool
+) -> None:
+    before, after = _retained_handler(False)
+
+    def nest_caller(source: str) -> str:
+        helper, caller = source.split("def f():\n")
+        body = "def f():\n" + caller.replace("print(f())\n", "return f()\n")
+        return helper + "def outer(value):\n" + indent(body, "    ") + "print(outer(37))\n"
+
+    original = nest_caller(before.replace("owner = 37", f"owner = {expression}"))
+    rewritten = nest_caller(
+        after.replace("def __extracted_func_0():", "def __extracted_func_0(read):")
+        .replace("= __extracted_func_0()", "= __extracted_func_0(lambda: value)")
+        .replace("owner = 37", "owner = " + expression.replace("value", "read()"))
+    )
+    old, new = map(_run_handler_case, (original, rewritten))
+    assert old.returncode == new.returncode == 0 and old.stdout == new.stdout
+    assert scope_changes(original, rewritten) == (
+        {} if in_helper_frame else {"outer#0.f#0": ["gains local _towel_keep_owner"]}
+    )
+
+
 @pytest.mark.parametrize("loop", [True, False], ids=["moved-try", "renamed-handler"])
 def test_handler_keep_holds_the_producer_through_the_caller_return(loop: bool) -> None:
     """The return expression runs while the owner is alive, even after a caught exception."""
