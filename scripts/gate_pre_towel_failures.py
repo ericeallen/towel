@@ -30,8 +30,9 @@ It accepts only records of the shape the harness writes, and reads them with the
 any field missing or of another type, any timeout whose marks disagree, any verdict or tally word it does
 not account for, refuses.
 
-It refuses, for Eric to decide, what the rule leaves out: any towel-main verdict other than PASS,
-NO_CHANGE or its expected REFUSED, in either mode; more than three projects accepted; and a baseline
+In each mode towel-main must complete its baseline with exit 0 and no test failures or errors,
+then give its expected REFUSED verdict. Any failure of that check goes to Eric.
+The gate also refuses more than three projects accepted, and a baseline
 timeout on a project whose baseline also timed out in the previous release (whose bundle is pinned here
 in PREVIOUS, by release). Then it runs the verifier's own main() with exactly the refusals the accepted projects cause
 allowed, each in its own mode, each once: the verdict refusal, the harness exit refusal, and for a
@@ -94,9 +95,8 @@ GATE = "scripts/gate_pre_towel_failures.py"
 VERIFIER = "scripts/verify_release_evidence.py"
 
 # Eric, 2026-11-29 (AKB 20261129T1928-3b2z): "towel-main? Our own project? That should not have
-# failures even when dogfooding." Any other verdict of it blocks the release and goes to him.
+# failures even when dogfooding."
 EXCLUDED = "towel-main"
-EXCLUDED_CLEAN_VERDICTS = frozenset({"PASS", "NO_CHANGE", "REFUSED"})
 MAX_ACCEPTED = 3
 
 Mode = Literal["relaxed", "strict"]
@@ -368,11 +368,15 @@ def failure_exit_codes(repo: Path, commit: str) -> dict[str, frozenset[int]]:
 
 
 def baseline_of(name: str, row: Mapping[str, object]) -> Mapping[str, object]:
-    """The row's baseline, the one phase whose log the harness names for the project before Towel ran."""
+    """The phase run in the unmodified clone with the project's before log."""
     baseline = phase_table(row.get("baseline"), f"{name}'s baseline")
     log = PurePosixPath(str(baseline.get("log"))).name
     if log != f"{name}-before.log":
         raise ValueError(f"the baseline log is {log!r}, not {name}-before.log")
+    if PurePosixPath(str(baseline.get("cwd"))).name != name:
+        raise ValueError(
+            f"the baseline ran outside the unmodified clone in {baseline.get('cwd')!r}"
+        )
     return baseline
 
 
@@ -389,10 +393,6 @@ def predates_baseline_error(
     problems = [
         what
         for what, holds in (
-            (
-                f"baseline ran in {baseline.get('cwd')!r}, not the unmodified clone",
-                PurePosixPath(str(baseline.get("cwd"))).name == name,
-            ),
             ("Towel ran (a refactor phase is recorded)", row.get("refactor") is None),
             ("an after phase is recorded", row.get("after") is None),
             ("files changed", changed_files(row, "the row") == 0),
@@ -540,6 +540,29 @@ PREDATES: Mapping[
 }
 
 
+def assess_towel_main(
+    bundle: Bundle,
+    mode: Mode,
+    prefix: str,
+    row: Mapping[str, object] | None,
+    exit_codes: Mapping[str, frozenset[int]],
+) -> Finding:
+    """A refusal of the self-refactor qualifies only after a clean baseline in this mode."""
+    verdict = row.get("verdict") if row is not None else None
+    what = f"{mode} {EXCLUDED} is {verdict}"
+    if row is None or verdict != "REFUSED":
+        return Finding(False, f"{what}, expected REFUSED")
+    try:
+        baseline = baseline_of(EXCLUDED, row)
+        suite = completed_suite(bundle, prefix, baseline, exit_codes[EXCLUDED])
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        return Finding(False, f"{what} with an invalid baseline ({error})")
+    tally = ", ".join(f"{count} {word}" for word, count in suite.counts.items())
+    return Finding(
+        not suite.failed, f"{what} after a baseline with {tally} (exit {baseline['returncode']})"
+    )
+
+
 def assess(
     bundle: Bundle,
     previous: Bundle,
@@ -554,15 +577,7 @@ def assess(
     previous_rows = {prefix: previous.rows(prefix) for _, prefix in MODES}
     for mode, prefix in MODES:
         rows = bundle.rows(prefix)
-        excluded = rows.get(EXCLUDED)
-        verdict = None if excluded is None else excluded.get("verdict")
-        findings.append(
-            Finding(
-                verdict in EXCLUDED_CLEAN_VERDICTS,
-                f"{mode} {EXCLUDED} is {verdict}, not a failure: the rule never accepts {EXCLUDED}, and any "
-                "failure of it blocks the release and goes to Eric",
-            )
-        )
+        findings.append(assess_towel_main(bundle, mode, prefix, rows.get(EXCLUDED), exit_codes))
         for name, row in sorted(rows.items()):
             verdict = row.get("verdict")
             if name == EXCLUDED or not isinstance(verdict, str) or verdict not in PREDATES:

@@ -2660,6 +2660,11 @@ url = "https://github.com/ericeallen/towel.git"
 rev = "1c6a361535b3e0b64b4a05011c1c96f50edba14e"
 package = "src/towel"
 pythonpath = "src"
+# The suite launches Python and the towel CLI outside the checkout. Install this
+# tree and its dev extra from its root uv.lock in an isolated test environment,
+# so those children see this revision and its coverage defaults. The candidate
+# stays in the refactor environment, where the two providers of towel cause the refusal below.
+test = ["uv", "run", "--isolated", "--frozen", "--extra=dev", "--python={python}", "--", "python", "-m", "pytest", "-q"]
 deps = [
     "bandit>=1.7.6",
     "black==26.10.1",

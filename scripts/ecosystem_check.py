@@ -3109,18 +3109,25 @@ def source_revision(source: Path) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _pytest_arguments_start(command: Sequence[str]) -> Optional[int]:
-    """The argument boundary for an explicit pytest executable or Python module call."""
-    if not command:
+    """Where pytest's arguments start, including when uv supplies its interpreter."""
+    start = 0
+    if tuple(command[:2]) == ("uv", "run"):
+        # Recognize only long options with attached values before an explicit
+        # command separator. A program launched by uv can have its own `--`.
+        if "--" not in command:
+            return None
+        start = command.index("--") + 1
+        if any(not part.startswith("--") for part in command[2 : start - 1]):
+            return None
+    if start == len(command):
         return None
-    executable = Path(command[0]).name
+    executable = Path(command[start]).name
     if executable in {"pytest", "py.test"}:
-        return 1
-    if (
-        re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", executable)
-        and len(command) >= 3
-        and list(command[1:3]) == ["-m", "pytest"]
-    ):
-        return 3
+        return start + 1
+    if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", executable) and tuple(
+        command[start + 1 : start + 3]
+    ) == ("-m", "pytest"):
+        return start + 3
     return None
 
 
