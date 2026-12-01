@@ -22,7 +22,8 @@ import pytest
 from towel.formatting import formatter_for_project
 from towel.unification.refactor_engine import UnificationRefactorEngine
 from towel.unification.argument_ownership import _supported_runtime
-from tests.test_callback_parameters import helper_calls, refactored, run_script
+from tests.test_by_value_arguments import _run_isolated
+from tests.test_callback_parameters import helper_calls, refactored
 
 
 @pytest.mark.parametrize("strict", [False, True])
@@ -112,8 +113,11 @@ def test_generator_outer_iterable_obeys_by_value_prefix(
 def test_cross_module_generator_outer_iterable_is_immediate(
     tmp_path: Path, strict: bool, parameterize: bool
 ) -> None:
-    """Polish item 5: a shared builtin sum does not delay its generator's outer iterable."""
-    package = tmp_path / "shop"
+    """Look up sum before evaluating its generator's outer iterable in either module."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nname = "shop"\nversion = "0"\n')
+    package = project / "shop"
     package.mkdir()
     (package / "__init__.py").write_text("")
     body = (
@@ -129,11 +133,18 @@ def test_cross_module_generator_outer_iterable_is_immediate(
     borrower.write_text("import shop.orders\n\n" + body.format(name="invoice_total", field="lines"))
     driver = tmp_path / "run.py"
     driver.write_text(
+        "import builtins\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).with_name('project')))\n"
         "from shop.orders import order_total\n"
         "from shop.invoices import invoice_total\n"
         "class Invoice:\n"
-        "    lines = [2, 3]\n"
         "    other = [4, 5]\n"
+        "    @property\n"
+        "    def lines(self):\n"
+        "        builtins.sum = lambda values: 100\n"
+        "        return [2, 3]\n"
         "for invoice in (Invoice(), None):\n"
         "    for function in (order_total, invoice_total):\n"
         "        try:\n"
@@ -141,8 +152,8 @@ def test_cross_module_generator_outer_iterable_is_immediate(
         "        except AttributeError as error:\n"
         "            print(error)\n"
     )
-    before = run_script(driver)
-    assert before[0] == 0 and "162" in before[1] and "90" in before[1]
+    before = _run_isolated(driver)
+    assert before[0] == 0 and before[1].splitlines()[:2] == ["162", "90"]
     engine = UnificationRefactorEngine(
         min_lines=3,
         skip_trivial_helpers=False,
@@ -152,7 +163,7 @@ def test_cross_module_generator_outer_iterable_is_immediate(
     )
     engine.refactor_directory_to_fixed_point(str(package), str(package), progress="none")
     generated = borrower.read_text()
-    assert run_script(driver) == before
+    assert _run_isolated(driver) == before
     if strict and not _supported_runtime():
         assert "import __extracted_func_" not in generated
         assert engine.declined_pairs.get("lifetime_order_uncertified", 0) > 0
@@ -168,4 +179,4 @@ def test_cross_module_generator_outer_iterable_is_immediate(
         and node.body.attr == "lines"
         for node in ast.walk(ast.parse(generated))
     )
-    assert deferred is (strict or parameterize), host.read_text() + generated
+    assert deferred, host.read_text() + generated
