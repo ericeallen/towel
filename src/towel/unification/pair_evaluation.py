@@ -523,19 +523,19 @@ def _thunk_uncertain_free_variables(
     free_variables: Set[str],
     blocks: Sequence[Tuple[FunctionNode, Sequence[ast.stmt]]],
     renames: Sequence[Dict[str, str]],
-    available: Sequence[AbstractSet[str]],
-    deferred_names: Sequence[AbstractSet[str]],
+    by_value: Sequence[AbstractSet[str]],
 ) -> Set[str]:
-    """Pass free variables that the call site may not resolve as thunks.
+    """Pass free variables that the call site may not read by value as thunks.
 
     A free variable read only on some path inside the block must be read
     where the block read it unless the call site resolves it on every path
-    (``available``, see ``available_argument_names``): a local bound only on
-    some path before the block, a module name the module binds later or
-    nowhere, or a cell of an enclosing function not yet filled would raise
-    at the eager call where the block raised only on the path that read it.
-    The thunk keeps the timing. Module lookups are also deferred even when
-    currently bound: ordinary callees can rebind or delete them between reads.
+    (``available_argument_names``): a local bound only on some path before
+    the block, a module name the module binds later or nowhere, or a cell of
+    an enclosing function not yet filled would raise at the eager call where
+    the block raised only on the path that read it. The thunk keeps the
+    timing. Module lookups a callee can rebind or delete between reads are
+    also deferred even when currently bound. ``by_value`` gives, per block,
+    the names left (``_by_value_names``).
     """
     template_renames = renames[0] if renames else {}
     canonical_to_block = [
@@ -551,7 +551,7 @@ def _thunk_uncertain_free_variables(
         return canonical_to_block[index].get(canonical, canonical)
 
     def uncertain(index: int, spelled: str) -> bool:
-        return spelled in deferred_names[index] or spelled not in available[index]
+        return spelled not in by_value[index]
 
     # A parameter whose argument is a bare local name is read eagerly too.
     deferred = set(substitution.function_params) | set(substitution.params_used_as_callee)
@@ -1548,27 +1548,19 @@ class PairEvaluation(
         ):
             self._debug_reject(RejectReason.REBOUND_EXTERNAL_BINDING, pair)
             return None
+        by_value = (
+            self._by_value_names(ctx.func1, pair.block1_nodes, scope_analyzer, available[0]),
+            self._by_value_names(ctx.func2, pair.block2_nodes, scope_analyzer2, available[1]),
+        )
         defer_impure_parameters(
-            substitution, pair.block1_nodes, available, callees_by_value=not self.strict
+            substitution, pair.block1_nodes, by_value, callees_by_value=not self.strict
         )
         free_vars = _thunk_uncertain_free_variables(
             substitution,
             free_vars,
             ((ctx.func1, pair.block1_nodes), (ctx.func2, pair.block2_nodes)),
             unified.hygienic_renames,
-            available,
-            tuple(
-                self._rebindable_module_names(
-                    module_resolved_names(
-                        function, analyzer, set().union(*map(loaded_names, nodes))
-                    ),
-                    analyzer,
-                )
-                for function, nodes, analyzer in (
-                    (ctx.func1, pair.block1_nodes, scope_analyzer),
-                    (ctx.func2, pair.block2_nodes, scope_analyzer2),
-                )
-            ),
+            by_value,
         )
         return _FreeVariables(
             free_vars,

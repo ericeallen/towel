@@ -2121,15 +2121,17 @@ def has_impure_eager_parameters(
 def defer_impure_parameters(
     substitution: "Substitution",
     template_block: Iterable[ast.AST],
-    available: Sequence[AbstractSet[str]],
+    by_value: Sequence[AbstractSet[str]],
     *,
     callees_by_value: bool = False,
 ) -> None:
     """Turn parameters whose arguments cannot be hoisted into zero-argument thunks.
 
     The helper then evaluates ``__param_n()`` at the original position, as often
-    and as conditionally as the block did. ``available`` gives, per block, the
-    names its call site can resolve. Parameters already lambda-lifted keep
+    and as conditionally as the block did. ``by_value`` gives, per block, the
+    names an argument may read at its call: those the call resolves, less
+    those the helper's own code may rebind before the block read them
+    (``BlockAnalysis._by_value_names``). Parameters already lambda-lifted keep
     their arguments, and a lambda passed through needs no thunk
     (``passes_lambdas_through``).
 
@@ -2159,7 +2161,7 @@ def defer_impure_parameters(
         ):
             continue
         if any(
-            not is_eagerly_evaluable(expression, available[block_idx])
+            not is_eagerly_evaluable(expression, by_value[block_idx])
             for block_idx, expression in expressions
         ):
             substitution.function_params[name] = []

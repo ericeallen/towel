@@ -1002,6 +1002,31 @@ class BlockAnalysis(EngineState):
             return frozenset(names)
         return frozenset(names) - stable_module_names(module)
 
+    def _by_value_names(
+        self,
+        function: FunctionNode,
+        nodes: Sequence[ast.stmt],
+        analyzer: ScopeAnalyzer,
+        available: AbstractSet[str],
+    ) -> FrozenSet[str]:
+        """The names an argument for ``nodes`` may read at the call, wherever the helper used it.
+
+        ``available`` holds the names the call resolves. The helper runs code
+        between the call and the block's own read, and that code may rebind a
+        module name (``_rebindable_module_names``): module data in relaxed
+        mode, any module name in strict mode. A read of one stays where the
+        block had it, as a thunk, or the site is declined. Every by-value
+        argument is chosen against this set, for a pair and for a site added
+        to a cluster's helper alike; an enclosing function's variable that a
+        nested function rebinds declines the block earlier
+        (``rebound_external_names``).
+        """
+        read: Set[str] = set().union(*(loaded_names(node) for node in nodes))
+        rebindable = self._rebindable_module_names(
+            module_resolved_names(function, analyzer, read), analyzer
+        )
+        return frozenset(available) - rebindable
+
     def _value_policy(
         self,
         sites: Sequence[Tuple[FunctionNode, Sequence[ast.stmt], ScopeAnalyzer, AbstractSet[str]]],
@@ -1011,7 +1036,7 @@ class BlockAnalysis(EngineState):
 
         Each site gives its function, block, analyzer and the names its call
         resolves. A name is passed by value wherever the helper used it only
-        if no callee can rebind it meanwhile (``_rebindable_module_names``).
+        if no callee can rebind it meanwhile (``_by_value_names``).
         A name every site resolves is one the helper reads without
         failing, when it stands in the sites' one module. Across modules,
         relaxed mode also reads a builtin without failing; placement later
@@ -1028,11 +1053,7 @@ class BlockAnalysis(EngineState):
             # preserves the builtin lookup at each caller instead.
             certain = certain & BUILTIN_NAMES if not self.parameterize_builtins else frozenset()
         for function, nodes, analyzer, available in sites:
-            read: Set[str] = set().union(*(loaded_names(node) for node in nodes))
-            rebindable = self._rebindable_module_names(
-                module_resolved_names(function, analyzer, read), analyzer
-            )
-            by_value.append(frozenset(available) - rebindable)
+            by_value.append(self._by_value_names(function, nodes, analyzer, available))
         return ValuePolicy(
             any_result=not self.strict,
             plain_values=not self.strict,

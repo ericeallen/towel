@@ -225,8 +225,19 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
                 stable_modules=not self.strict,
             ),
         )
+        # The candidate's arguments are chosen as a pair's are: a module name
+        # the helper may rebind before the candidate's block read it is not
+        # read at the call.
+        by_value = (
+            self._by_value_names(
+                pair.function1_node, pair.block1_nodes, pair.scope_analyzer1, available[0]
+            ),
+            self._by_value_names(
+                candidate.function, candidate.nodes, candidate.analyzer, available[1]
+            ),
+        )
         defer_impure_parameters(
-            subst2, pair.block1_nodes, available, callees_by_value=not self.strict
+            subst2, pair.block1_nodes, by_value, callees_by_value=not self.strict
         )
         # Unifying another occurrence may require a different,
         # more general helper. Its parameter numbers alone do

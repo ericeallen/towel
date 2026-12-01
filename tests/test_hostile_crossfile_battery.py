@@ -111,7 +111,6 @@ from typing import Dict
 
 import pytest
 
-from tests.audit_defects import HOISTED_MODULE_DATA
 from tests.compiler_golden_profiles import lifetime_refusal_profile
 from tests.hostile_execution import (
     ISOLATED_ENV,
@@ -396,8 +395,8 @@ TYPED = frozenset(
         "xf7fz_extra_typed_binder_message_pyright",
         "xf7fz_extra_typed_read_before_bind_mypy",
         "xf7fz_extra_typed_read_before_bind_pyright",
-        # 2.0.2 grammar fuzz: a third site's argument reads module data that a
-        # call in the helper body changes before the block read it.
+        # 2.0.2 grammar fuzz: a third site's argument read module data that a
+        # call in the helper body changes before the block reads it.
         "xfrelease202_grammar_t142297259477601862862119554523423695720_typed",
     }
 )
@@ -414,9 +413,7 @@ KNOWN_DEFECTS: Dict[str, str] = {}
 """Packages whose defect is reported and not yet fixed, each with its reason from
 ``tests/audit_defects.py``. None is open: every round-3 P1 package passes."""
 
-RELAXED_KNOWN_DEFECTS: Dict[str, str] = {
-    "xfrelease202_grammar_t142297259477601862862119554523423695720_typed": HOISTED_MODULE_DATA,
-}
+RELAXED_KNOWN_DEFECTS: Dict[str, str] = {}
 """Packages whose defect only relaxed mode shows, reported and not yet fixed, as ``KNOWN_DEFECTS``."""
 
 

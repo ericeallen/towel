@@ -40,7 +40,6 @@ from unittest.mock import call, patch
 import pytest
 
 from towel.api import UnificationRefactorEngine
-from tests.audit_defects import HOISTED_MODULE_DATA
 from towel.unification.semantic_safety import _stable_names_bound_for, stable_module_names
 from towel.unification.thunk_inlining import _evaluated_at_most_once
 from tests.test_builtins_across_modules import (
@@ -1433,8 +1432,8 @@ def _state_read_at_a_third_site(kind: str, bump_before_read: bool) -> Tuple[str,
 
     ``second`` and ``third`` differ only in their locals' names, so their
     tails share a helper whose parameter each passes by value, and ``first``
-    joins it as a third site, as in the 2.0.2 fuzz seed of
-    ``HOISTED_MODULE_DATA``. ``bump`` changes the state; with
+    joins it as a third site, as in 2.0.2 grammar fuzz seed
+    142297259477601862862119554523423695720. ``bump`` changes the state; with
     ``bump_before_read`` the helper calls it before ``first``'s block reads
     the state, so an argument evaluated at the call would see the old value.
     """
@@ -1491,11 +1490,6 @@ def _passed_by_value(generated: str, read: str) -> bool:
     )
 
 
-_HOISTED_MODULE_DATA = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason=HOISTED_MODULE_DATA
-)
-
-
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("bump_before_read", [True, False], ids=["call-before-read", "no-call"])
 @pytest.mark.parametrize(
@@ -1508,11 +1502,7 @@ _HOISTED_MODULE_DATA = pytest.mark.xfail(
     ],
 )
 def test_an_argument_reads_no_state_a_call_in_the_helper_changes_before_its_read(
-    tmp_path: Path,
-    request: pytest.FixtureRequest,
-    kind: str,
-    bump_before_read: bool,
-    strict: bool,
+    tmp_path: Path, kind: str, bump_before_read: bool, strict: bool
 ) -> None:
     """An argument evaluated at the call must not read what the helper changes before the block read it.
 
@@ -1522,8 +1512,6 @@ def test_an_argument_reads_no_state_a_call_in_the_helper_changes_before_its_read
     attribute or an item that ``bump()`` changes first stays where the block
     had it, or the site is declined. Each program must behave as before.
     """
-    if kind == "global" and bump_before_read:
-        request.applymarker(_HOISTED_MODULE_DATA)
     source, read = _state_read_at_a_third_site(kind, bump_before_read)
     generated, same = refactored(tmp_path, source, strict=strict)
     assert same

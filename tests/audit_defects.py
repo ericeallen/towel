@@ -21,12 +21,7 @@ and the differential seeds that expose a defect name it in their
 and the reason says which. Write one as ``"<audit id>: <the defect, in a
 line>"``, and remove it once nothing names it.
 
-The round-3 audit's eight P1s (Towel 1.772 at 077a712, dimension 2,
-adversarial semantic equivalence) are all fixed, and every fixture and seed
-ported for them passes.
+None is open. The round-3 audit's eight P1s (Towel 1.772 at 077a712,
+dimension 2, adversarial semantic equivalence) are all fixed, and every
+fixture and seed ported for them passes.
 """
-
-HOISTED_MODULE_DATA = (
-    "2.0.2 fuzz seed 142297259477601862862119554523423695720: a site added to a helper"
-    " passes module data by value, read at the call before a call in the helper changes it"
-)
