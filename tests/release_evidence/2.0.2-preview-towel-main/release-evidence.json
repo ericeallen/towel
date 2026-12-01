@@ -1,0 +1,29 @@
+{
+  "validation_commit": "323020d738a7d235b112cf5ac2a5039a37c9a960",
+  "records": {
+    "corpus-report/summary.json": {
+      "path": "relaxed-summary.json.gz",
+      "sha256": "20d4d5e69e6b4f3cf7b99920b91a5845ef8f2896c0050a16795a7a0e14e593a4"
+    },
+    "corpus-report/towel-main.json": {
+      "path": "relaxed-row.json.gz",
+      "sha256": "1d37fa1bffab4a3fad95af6cc6a561417e4e14ee6e2d7d57de885e4998510633"
+    },
+    "corpus-logs/towel-main-before.log": {
+      "path": "relaxed-before.log.gz",
+      "sha256": "ecf21a9f3cbe3f4a00669ca059ac4a51b10c1c242abc605187dbde861da1a4b7"
+    },
+    "corpus-strict-report/summary.json": {
+      "path": "strict-summary.json.gz",
+      "sha256": "6737bfc9a9199a090b1cdbd0c237b51b7e894b859f7818e7fd72d26e380b2fe2"
+    },
+    "corpus-strict-report/towel-main.json": {
+      "path": "strict-row.json.gz",
+      "sha256": "56a5f138ad456f5e144f91bdbe514bfe0bd26c0027e59a40f8e1b8238cab65ea"
+    },
+    "corpus-strict-logs/towel-main-before.log": {
+      "path": "strict-before.log.gz",
+      "sha256": "c0d0c004de9a8130d282b95136f14aa8fccc2c116a4cb30aced0a86f2e2cd6f7"
+    }
+  }
+}

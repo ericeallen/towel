@@ -210,7 +210,7 @@ def baseline_error(
 
 def fresh_bundle(directory: Path) -> Bundle:
     directory.mkdir()
-    return build_bundle(directory, PROJECTS)
+    return build_bundle(directory, PROJECTS, refused_project="towel-main")
 
 
 @pytest.fixture
@@ -251,6 +251,83 @@ def test_a_bundle_with_no_failures_passes_and_allows_nothing(
 ) -> None:
     assert failed(run_gate(bundle, previous)) == []
     assert "allowed refusal (" not in capsys.readouterr().out
+
+
+def assess_towel_main(path: Path, previous: Bundle) -> list[str]:
+    assessment = exception_gate.assess(
+        exception_gate.Bundle(path),
+        exception_gate.Bundle(previous.path),
+        "2.0.1",
+        {"towel-main": frozenset({1})},
+    )
+    assert not assessment.accepted
+    return failed(assessment.findings)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_preview_refusal_with_thirteen_baseline_failures_blocks(
+    previous: Bundle, mode: str
+) -> None:
+    # The two original summaries, per-project records and baseline logs from the 323020d7 preview.
+    path = Path(__file__).parent / "release_evidence/2.0.2-preview-towel-main/release-evidence.json"
+    assert any(
+        f"{mode} towel-main" in problem and "13 failed" in problem
+        for problem in assess_towel_main(path, previous)
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("verdict", ["PASS", "NO_CHANGE"])
+def test_towel_main_requires_its_expected_refusal(
+    bundle: Bundle, previous: Bundle, mode: str, verdict: str
+) -> None:
+    change_row(bundle, mode, "towel-main", lambda row: row.update(verdict=verdict))
+    problems = assess_towel_main(bundle.path, previous)
+    assert len(problems) == 1 and f"{mode} towel-main" in problems[0] and verdict in problems[0]
+
+
+@pytest.mark.parametrize(
+    "status,timeout,log",
+    [
+        (0, False, pytest_log("ERROR tests/test_core.py::test_error")),
+        (1, False, pytest_log("ERROR tests/test_core.py::test_error")),
+        (1, False, pytest_log()),
+        (0, False, "collected 20 items\n"),
+        (-9, True, pytest_log() + "TIMEOUT\n"),
+        (0, False, pytest_log() + "TIMEOUT\n"),
+    ],
+)
+def test_a_refusal_cannot_cover_an_unclean_or_incomplete_towel_main_baseline(
+    bundle: Bundle, previous: Bundle, status: int, timeout: bool, log: str
+) -> None:
+    change_row(
+        bundle,
+        "strict",
+        "towel-main",
+        lambda row: phase_of(row, "baseline").update(returncode=status, timed_out=timeout),
+        {"towel-main-before.log": log},
+    )
+    problems = assess_towel_main(bundle.path, previous)
+    assert len(problems) == 1 and "strict towel-main" in problems[0]
+
+
+def test_towel_main_requires_its_own_unmodified_baseline(bundle: Bundle, previous: Bundle) -> None:
+    change_row(
+        bundle,
+        "strict",
+        "towel-main",
+        lambda row: phase_of(row, "baseline").update(cwd="/work/towel-main-ready"),
+    )
+    assert any(
+        "strict towel-main" in problem for problem in assess_towel_main(bundle.path, previous)
+    )
+
+
+def test_towel_main_baseline_log_is_hash_checked(bundle: Bundle, previous: Bundle) -> None:
+    (bundle.root / "corpus-logs/towel-main-before.log").write_text(pytest_log())
+    assert any(
+        "record hash mismatch" in problem for problem in assess_towel_main(bundle.path, previous)
+    )
 
 
 def test_a_failure_only_on_the_unmodified_tree_passes(

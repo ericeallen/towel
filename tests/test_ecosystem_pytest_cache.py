@@ -103,6 +103,26 @@ def test_manifest_keeps_cache_fixtures_available_in_every_pytest_selection() -> 
         assert ecosystem._prepare_test_command(command).count("--cache-clear") == 1, name
 
 
+def test_an_explicit_uv_run_preserves_the_pytest_command_on_retest() -> None:
+    prefix = ["uv", "run", "--frozen", "--extra=dev", "--"]
+    command = [*prefix, "python", "-m", "pytest", "tests"]
+    flags = ["--cache-clear", "--verbosity=0", "-ra"]
+    prepared = ecosystem._prepare_test_command(command)
+    assert prepared == [*command, *flags]
+    assert ecosystem._retest_command(prepared, ["test_one.py::test_case"]) == [
+        *prefix,
+        "python",
+        "-m",
+        "pytest",
+        "--cache-clear",
+        "test_one.py::test_case",
+        "--verbosity=0",
+        "-ra",
+    ]
+    other = ["uv", "run", "tool.py", "--", "pytest"]
+    assert ecosystem._prepare_test_command(other) == other
+
+
 @pytest.mark.parametrize("disable", [["-p", "no:cacheprovider"], ["-pno:cacheprovider"]])
 def test_an_explicit_disabled_cache_provider_still_accepts_strict_config(
     tmp_path: Path, disable: list[str]

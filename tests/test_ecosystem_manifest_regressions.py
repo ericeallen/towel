@@ -22,9 +22,12 @@ missing plugin, fixture, or source tree.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tomllib
 
@@ -33,6 +36,7 @@ from packaging.utils import canonicalize_name
 import pytest
 
 from scripts import ecosystem_check as ecosystem
+from tests.ecosystem_fixtures import project_tree, uv_required, wheel
 
 
 def _project(name: str) -> ecosystem.Project:
@@ -63,6 +67,49 @@ def test_every_corpus_row_names_a_full_commit() -> None:
 
 def test_towel_main_is_pinned_to_the_commit_the_2_0_1_campaign_cloned() -> None:
     assert _project("towel-main").rev == "1c6a361535b3e0b64b4a05011c1c96f50edba14e"
+
+
+@uv_required
+def test_towel_main_tests_import_the_checkout_and_its_locked_dev_dependencies(
+    tmp_path: Path, offline_index: Path
+) -> None:
+    project = _project("towel-main")
+    upstream = _context_tree(project.name, tmp_path)
+    packages = tomllib.loads((upstream / "uv.lock").read_text())["package"]
+    pinned = next(p["version"] for p in packages if p["name"] == "coverage")
+    # A miniature checkout with the same dev requirement and an offline wheel index.
+    source = project_tree(tmp_path / "clone", "code-towel", "towel", "checkout")
+    with (source / "pyproject.toml").open("a") as config:
+        config.write(
+            'requires-python = ">=3.11"\n[project.optional-dependencies]\ndev = ["coverage>=7"]\n'
+        )
+    wheel(offline_index, "coverage", pinned, {})
+    subprocess.run(["uv", "lock", "--python", sys.executable], cwd=source, check=True, timeout=30)
+    wheel(offline_index, "coverage", "7.18.0", {})
+
+    # Stand in for the suite. Like its CLI and documentation tests, the child
+    # starts outside the checkout and can find Towel only through its installation.
+    probe = (
+        "import json, towel; from importlib.metadata import version; "
+        "print(json.dumps([towel.__file__, version('code-towel'), version('coverage')]))"
+    )
+    (source / "pytest.py").write_text(
+        f"import subprocess, sys\nsubprocess.run([sys.executable, '-I', '-c', {probe!r}], "
+        f"cwd={str(tmp_path)!r}, check=True, timeout=10)\n"
+    )
+    command = ecosystem._prepare_test_command(
+        [part.format(python=sys.executable) for part in project.test]
+    )
+    env = ecosystem.base_env(project.pythonpath, Path(sys.executable).parent)
+    env.update({k: v for k, v in os.environ.items() if k.startswith("UV_")})
+    result = ecosystem.run(command, source, env, 30, tmp_path / "baseline.log")
+    output = Path(result.log).read_text()
+    assert result.returncode == 0, output
+    assert json.loads(output.splitlines()[-1]) == [str(source / "towel/__init__.py"), "1.0", pinned]
+    assert not (source / ".venv").exists()  # The refactor takes a copy of this tree.
+    (source / "uv.lock").unlink()
+    missing = ecosystem.run(command, source, env, 30, tmp_path / "missing-lock.log")
+    assert missing.returncode != 0 and "uv.lock" in Path(missing.log).read_text()
 
 
 @pytest.mark.parametrize(

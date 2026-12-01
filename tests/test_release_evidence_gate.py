@@ -17,6 +17,7 @@ verifier and independent raw-output comparisons, including under python -O.
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 import gzip
@@ -40,6 +41,9 @@ VERSION = "9.0.0"
 START, FINISH = "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:10+00:00"
 ROOT = Path(__file__).resolve().parents[1]
 SUMMARY = "20 passed in 1.00s\n"
+EXPECTED_REFUSAL = (
+    b'[project.expected_refusal]\nreason = "reviewed"\nproblems = ["x could be any of: x; y"]\n'
+)
 
 
 def command(**fields: object) -> dict[str, object]:
@@ -175,8 +179,10 @@ def bundle(tmp_path: Path) -> Bundle:
     return build_bundle(tmp_path)
 
 
-def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bundle:
-    """A complete bundle the verifier accepts, its corpus every project in ``projects``, all PASS."""
+def build_bundle(
+    tmp_path: Path, projects: Sequence[str] = ("example",), *, refused_project: str | None = None
+) -> Bundle:
+    """A complete passing bundle, optionally with one reviewed, expected refusal in both modes."""
     repo = tmp_path / "repo"
     repo.mkdir()
     initial = {
@@ -185,9 +191,11 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
         "README.md": b"Synthetic release gate fixture\n",
         "tests/test_example.py": b"def test_example(): pass\n",
         "pyproject.toml": f'[project]\nname="code-towel"\nversion="{VERSION}"\n'.encode(),
-        "scripts/ecosystem/manifest.toml": "".join(
-            "[[" + f'project]]\nname="{name}"\nrev="' + "a" * 40 + '"\n' for name in projects
-        ).encode(),
+        "scripts/ecosystem/manifest.toml": b"".join(
+            f'[[project]]\nname="{name}"\nrev="{"a" * 40}"\n'.encode()
+            + (EXPECTED_REFUSAL if name == refused_project else b"")
+            for name in projects
+        ),
     }
     for name, data in initial.items():
         path = repo / name
@@ -398,7 +406,7 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
     )
     # The release runs the corpus in both modes: relaxed, the default, and strict.
     for prefix, mode in (("corpus", "relaxed"), ("corpus-strict", "strict")):
-        rows = [
+        rows: list[dict[str, object]] = [
             {
                 "name": name,
                 "commit": "a" * 40,
@@ -409,6 +417,7 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
                     "returncode": 0,
                     "log": f"/logs/{name}-before.log",
                     "timed_out": False,
+                    "cwd": f"/work/{name}",
                 },
                 "after": {"returncode": 0, "log": f"/logs/{name}-after.log", "timed_out": False},
                 "refactor": {
@@ -419,6 +428,15 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
             }
             for name in projects
         ]
+        for row in rows:
+            if row["name"] == refused_project:
+                row.update(
+                    verdict="REFUSED",
+                    changed_files=0,
+                    after=None,
+                    detail="reviewed",
+                    refactor={"returncode": 1, "log": f"/logs/{refused_project}-refactor.log"},
+                )
         result.write(
             f"{prefix}-report/summary.json",
             {
@@ -426,7 +444,7 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
                 "typing_mode": "default",
                 "towel_mode": mode,
                 "candidate": {"sha256": wheel},
-                "counts": {"PASS": len(rows)},
+                "counts": Counter(str(row["verdict"]) for row in rows),
                 "results": rows,
             },
         )
@@ -436,7 +454,8 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
             for phase in ("before", "after", "refactor"):
                 result.write(f"{prefix}-logs/{name}-{phase}.log", SUMMARY)
         result.write(
-            f"{prefix}.log", "".join(f"PASS {name} files=1 refactor=1.0s\n" for name in projects)
+            f"{prefix}.log",
+            "".join(f"{row['verdict']} {row['name']} files=1 refactor=1.0s\n" for row in rows),
         )
         result.write(f"{prefix}-command.json", {"commit": commit, "started": START})
         result.write(f"{prefix}-exit.json", {"status": 0, "oom_killed": False, "finished": FINISH})
@@ -461,6 +480,20 @@ def build_bundle(tmp_path: Path, projects: Sequence[str] = ("example",)) -> Bund
         **{name: {} for name in categories},
         "strict_corpus": {name: {} for name in categories},
     }
+    if refused_project is not None:
+        for prefix, section in (("corpus", review), ("corpus-strict", review["strict_corpus"])):
+            assert isinstance(section, dict)
+            section["reviewed_nonaccepted"] = {
+                refused_project: {
+                    "reason": "Explicit synthetic review",
+                    "disposition": "accepted-refusal",
+                    "evidence": [
+                        gate.table(result.value["records"])[
+                            f"{prefix}-logs/{refused_project}-refactor.log"
+                        ]
+                    ],
+                }
+            }
     result.value["review"] = result.ref("review.json", json.dumps(review).encode())
     result.save()
     return result
@@ -1444,11 +1477,6 @@ def test_a_corpus_run_in_the_wrong_mode_refuses(bundle: Bundle) -> None:
     bundle.alter("corpus-report/summary.json", lambda summary: summary.update(towel_mode="strict"))
     with pytest.raises(gate.EvidenceError, match="Towel mode mismatch: corpus"):
         bundle.check()
-
-
-EXPECTED_REFUSAL = (
-    b'[project.expected_refusal]\nreason = "reviewed"\nproblems = ["x could be any of: x; y"]\n'
-)
 
 
 @pytest.mark.parametrize(
