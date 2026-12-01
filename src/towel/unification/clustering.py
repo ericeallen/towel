@@ -47,6 +47,7 @@ from .assignment_analyzer import has_reassignments_without_bindings
 from .block_analysis import (
     align_return_variables,
     guarded_resource_crosses_exception_boundary,
+    helper_declarations,
     lifetime_order_preserved,
     owned_binding_crosses_exception_boundary,
     expression_arguments_outlive_a_handler,
@@ -119,7 +120,7 @@ from .insertion import InsertionPoints
 from .placement import HelperPlacement
 from .block_analysis import BlockAnalysis
 from .function_index import FunctionIndex
-from .function_scope import function_names, identifiers
+from .function_scope import identifiers
 from .annotation_wiring import ProjectPythonVersions
 from .parameters import is_generated_parameter
 from .models import BlockBindingSnapshot, ClusterContext, HelperTemplate, encloses
@@ -494,8 +495,7 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
         read or write another variable through it.
         """
         mentioned = identifiers((*template.pair.block1_nodes, *candidate.nodes))
-        names = function_names(candidate.function)
-        own = (names.declared_global & mentioned, names.declared_nonlocal & mentioned)
+        own = helper_declarations(candidate.function, candidate.analyzer, mentioned)
         return own == (template.declared[0] & mentioned, template.declared[1] & mentioned)
 
     def _add_clustered_replacements(

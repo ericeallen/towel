@@ -373,6 +373,32 @@ def expression_arguments_outlive_a_handler(
     return any(name not in parameters or bound[name] != 1 or name in rebound for name in held)
 
 
+def helper_declarations(
+    function: FunctionNode, analyzer: ScopeAnalyzer, mentioned: AbstractSet[str]
+) -> Optional[Tuple[FrozenSet[str], FrozenSet[str]]]:
+    """Which of the helper's spellings this site declares global or nonlocal.
+
+    In a class body, two spellings can designate one external binding. Moving
+    either spelling without its declaration would make it local to the helper;
+    moving the declaration alone could make it local to the caller. Leave both
+    in place when a site uses both spellings for a declared binding.
+    """
+    names = function_names(function)
+    declared = names.declared_global | names.declared_nonlocal
+    module = analyzer.analyzed_tree
+    if declared and module is not None:
+        owner = function_mangling_classes(module).get(function)
+        if owner is not None:
+            spellings = declared | names.bound.keys() | names.read.keys() | names.nested.keys()
+            for spelling in spellings:
+                stored = mangled(spelling, owner)
+                if stored != spelling and stored in spellings:
+                    aliases = {spelling, stored}
+                    if aliases & declared and aliases & mentioned:
+                        return None
+    return names.declared_global & mentioned, names.declared_nonlocal & mentioned
+
+
 def guarded_resource_crosses_exception_boundary(
     analyzer: ScopeAnalyzer,
     function: FunctionNode,
@@ -1238,13 +1264,12 @@ class BlockAnalysis(EngineState):
         """
         blocks = (pair.block1_nodes, pair.block2_nodes)
         mentioned = identifiers((*blocks[0], *blocks[1]))
-        declared = [
-            (names.declared_global & mentioned, names.declared_nonlocal & mentioned)
-            for names in map(function_names, functions)
-        ]
-        if declared[0] != declared[1]:
+        first = helper_declarations(functions[0], pair.scope_analyzer1, mentioned)
+        if first is None or first != helper_declarations(
+            functions[1], pair.scope_analyzer2, mentioned
+        ):
             return None
-        global_vars, nonlocal_vars = declared[0]
+        global_vars, nonlocal_vars = first
         if not global_vars and not nonlocal_vars:
             return set(), set(), free_vars
         in_blocks = code_names([*blocks[0], *blocks[1]])
