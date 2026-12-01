@@ -92,6 +92,7 @@ from .semantic_safety import (
     function_scope_names,
     module_resolved_names,
     defer_impure_parameters,
+    defer_uncertain_free_variables,
     has_impure_eager_parameters,
     thunk_meets_an_inlined_comprehension,
     thunk_reads_possibly_unbound_local,
@@ -132,7 +133,7 @@ from .models import (
     Replacement,
 )
 from .orphan_detector import orphaned_variables
-from .parameters import fresh_parameter_name, is_generated_parameter, parameter_names
+from .parameters import is_generated_parameter, parameter_names
 from .async_helpers import exception_changes_at_coroutine_boundary
 from .scope_analyzer import Scope, ScopeAnalyzer
 from .semantic_safety import (
@@ -169,7 +170,7 @@ from .expression_sites import (
     is_expression_block,
     replacement_span,
 )
-from .thunk_inlining import inline_leading_thunks, reorder_eligible_thunk_parameters
+from .thunk_inlining import ValuePolicy, inline_leading_thunks, reorder_eligible_thunk_parameters
 from .typing_forms import ModuleText
 from .compiler_literals import (
     retained_literal_pool,
@@ -291,11 +292,12 @@ class _FreeVariables:
     free_vars: Set[str]
     free_vars1: Set[str]
     free_vars2: Set[str]
+    deferred_free_vars: FrozenSet[str]
     globals_to_declare: Set[str]
     nonlocals_to_declare: Set[str]
-    # Per block, the names its call site can resolve; an argument that is a
-    # bare name is hoisted only when it is one of these.
+    # A lookup can succeed at the call and still need to stay inside the helper.
     available_names: Tuple[FrozenSet[str], FrozenSet[str]]
+    value_policy: ValuePolicy
     # Shared free names the helper reads as bare references instead of taking
     # as parameters: every read at both sites resolves at module scope (or
     # nowhere), and the helper lives in that module, so the lookup is the same.
@@ -516,81 +518,6 @@ def _read_before_own_binding(
     """
     bound_in_block = {binding.name for binding in own_scope_bindings(block)}
     return (set(free_variables) & bound_in_block) - scope_declarations(function) - set(available)
-
-
-def _thunk_uncertain_free_variables(
-    substitution: Substitution,
-    free_variables: Set[str],
-    blocks: Sequence[Tuple[FunctionNode, Sequence[ast.stmt]]],
-    renames: Sequence[Dict[str, str]],
-    by_value: Sequence[AbstractSet[str]],
-) -> Set[str]:
-    """Pass free variables that the call site may not read by value as thunks.
-
-    A free variable read only on some path inside the block must be read
-    where the block read it unless the call site resolves it on every path
-    (``available_argument_names``): a local bound only on some path before
-    the block, a module name the module binds later or nowhere, or a cell of
-    an enclosing function not yet filled would raise at the eager call where
-    the block raised only on the path that read it. The thunk keeps the
-    timing. Module lookups a callee can rebind or delete between reads are
-    also deferred even when currently bound. ``by_value`` gives, per block,
-    the names left (``_by_value_names``).
-    """
-    template_renames = renames[0] if renames else {}
-    canonical_to_block = [
-        {
-            canonical: name
-            for name, canonical in (renames[index] if index < len(renames) else {}).items()
-        }
-        for index in range(len(blocks))
-    ]
-
-    def spelling(index: int, template_name: str) -> str:
-        canonical = template_renames.get(template_name, template_name)
-        return canonical_to_block[index].get(canonical, canonical)
-
-    def uncertain(index: int, spelled: str) -> bool:
-        return spelled not in by_value[index]
-
-    # A parameter whose argument is a bare local name is read eagerly too.
-    deferred = set(substitution.function_params) | set(substitution.params_used_as_callee)
-    for parameter, expressions in substitution.param_expressions.items():
-        if parameter in deferred:
-            continue
-        if any(
-            isinstance(expression, ast.Name) and uncertain(index, expression.id)
-            for index, expression in expressions
-            if index < len(blocks)
-        ):
-            substitution.function_params[parameter] = []
-
-    remaining = set(free_variables)
-    for name in sorted(free_variables):
-        if not any(uncertain(index, spelling(index, name)) for index in range(len(blocks))):
-            continue
-        parameter = _fresh_parameter_name(substitution, blocks)
-        for index in range(len(blocks)):
-            substitution.add_mapping(
-                index, ast.Name(id=spelling(index, name), ctx=ast.Load()), parameter
-            )
-        substitution.function_params[parameter] = []
-        remaining.discard(name)
-    return remaining
-
-
-def _fresh_parameter_name(
-    substitution: Substitution, blocks: Sequence[Tuple[FunctionNode, Sequence[ast.stmt]]]
-) -> str:
-    taken = set(substitution.param_expressions) | {
-        node.id
-        for _, block in blocks
-        for statement in block
-        for node in ast.walk(statement)
-        if isinstance(node, ast.Name)
-    }
-    name, _ = fresh_parameter_name(taken)
-    return name
 
 
 def _exception_changes_in_an_async_helper(
@@ -1548,27 +1475,33 @@ class PairEvaluation(
         ):
             self._debug_reject(RejectReason.REBOUND_EXTERNAL_BINDING, pair)
             return None
-        by_value = (
-            self._by_value_names(ctx.func1, pair.block1_nodes, scope_analyzer, available[0]),
-            self._by_value_names(ctx.func2, pair.block2_nodes, scope_analyzer2, available[1]),
+        policy = self._value_policy(
+            (
+                (ctx.func1, pair.block1_nodes, ctx.scope_analyzer, available[0]),
+                (ctx.func2, pair.block2_nodes, ctx.scope_analyzer2, available[1]),
+            ),
+            unified.hygienic_renames,
         )
+        by_value = policy.by_value_names
         defer_impure_parameters(
             substitution, pair.block1_nodes, by_value, callees_by_value=not self.strict
         )
-        free_vars = _thunk_uncertain_free_variables(
+        eager_free_vars = defer_uncertain_free_variables(
             substitution,
             free_vars,
-            ((ctx.func1, pair.block1_nodes), (ctx.func2, pair.block2_nodes)),
+            (pair.block1_nodes, pair.block2_nodes),
             unified.hygienic_renames,
             by_value,
         )
         return _FreeVariables(
-            free_vars,
+            eager_free_vars,
             free_vars1,
             free_vars2,
+            frozenset(free_vars - eager_free_vars),
             globals_to_declare,
             nonlocals_to_declare,
             available,
+            policy,
             module_names,
         )
 
@@ -1709,18 +1642,12 @@ class PairEvaluation(
         except UnsupportedExtraction as error:
             self._debug_reject(RejectReason.UNSUPPORTED_EXTRACTION, pair, detail=str(error))
             return None
-        policy = self._value_policy(
-            (
-                (ctx.func1, pair.block1_nodes, ctx.scope_analyzer, free.available_names[0]),
-                (ctx.func2, pair.block2_nodes, ctx.scope_analyzer2, free.available_names[1]),
-            ),
-            unified.hygienic_renames,
-        )
+        policy = free.value_policy
         param_order = reorder_eligible_thunk_parameters(
             func_def, unified.substitution, param_order, policy
         )
         inline_leading_thunks(func_def, unified.substitution, param_order, policy)
-        if has_impure_eager_parameters(unified.substitution, free.available_names):
+        if has_impure_eager_parameters(unified.substitution, policy.by_value_names):
             self._debug_reject(RejectReason.IMPURE_EAGER_PARAMETER, pair)
             return None
         # A helper that computes nothing, only forwards, or only calls
@@ -1808,6 +1735,7 @@ class PairEvaluation(
                     param_order=rendered.param_order,
                     preamble_length=rendered.preamble_length,
                     free_vars=free.free_vars,
+                    deferred_free_vars=free.deferred_free_vars,
                     enclosing_names=scope.enclosing_names,
                     is_value_producing=value_producing,
                     globals_to_declare=free.globals_to_declare,

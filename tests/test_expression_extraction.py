@@ -104,13 +104,13 @@ def test_case_44_gives_one_predicate_used_at_all_three_places(tmp_path: Path) ->
     assert same
     (helper,) = helper_definitions(generated)
     assert helper.startswith(
-        "def __extracted_func_0(member, now):\n    return member.is_active and"
+        "def __extracted_func_0(member, _param_0):\n    return member.is_active and"
     )
     assert "True if" not in helper
-    assert helper_calls(generated) == ["__extracted_func_0(member, now)"] * 3
-    assert generated.count("\n    if __extracted_func_0(member, now):\n") == 1
-    assert generated.count("\n        if __extracted_func_0(member, now):\n") == 1
-    assert "        if __extracted_func_0(member, now)\n    )" in generated
+    assert helper_calls(generated) == ["__extracted_func_0(member, lambda: now)"] * 3
+    assert generated.count("\n    if __extracted_func_0(member, lambda: now):\n") == 1
+    assert generated.count("\n        if __extracted_func_0(member, lambda: now):\n") == 1
+    assert "        if __extracted_func_0(member, lambda: now)\n    )" in generated
     assert "member.is_banned" in helper and generated.count("member.is_banned") == 1
 
 
@@ -120,10 +120,10 @@ def test_case_44_in_strict_mode_tests_each_operand_exactly_once(tmp_path: Path) 
     assert same
     (helper,) = helper_definitions(generated)
     assert helper.startswith(
-        "def __extracted_func_0(member, now):\n    return True if member.is_active"
+        "def __extracted_func_0(member, _param_0):\n    return True if member.is_active"
     )
     assert helper.endswith("else False")
-    assert helper_calls(generated) == ["__extracted_func_0(member, now)"] * 3
+    assert helper_calls(generated) == ["__extracted_func_0(member, lambda: now)"] * 3
 
 
 IN_STATEMENTS = MEMBER + f"""
@@ -151,9 +151,9 @@ def test_the_boundary_example_is_extracted(tmp_path: Path, strict: bool) -> None
     """The lane's example ``b``: the expression inside two different statements."""
     generated, same = refactored(tmp_path, IN_STATEMENTS, strict=strict)
     assert same
-    assert helper_calls(generated) == ["__extracted_func_0(member, now)"] * 2
-    assert "    if __extracted_func_0(member, now):\n        return True" in generated
-    assert "        if __extracted_func_0(member, now)\n    )" in generated
+    assert helper_calls(generated) == ["__extracted_func_0(member, lambda: now)"] * 2
+    assert "    if __extracted_func_0(member, lambda: now):\n        return True" in generated
+    assert "        if __extracted_func_0(member, lambda: now)\n    )" in generated
 
 
 WHOLE_STATEMENTS = MEMBER + f"""
@@ -609,9 +609,9 @@ def test_the_preview_shows_the_call_in_its_statement(tmp_path: Path) -> None:
     (source / "m.py").write_text(IN_STATEMENTS)
     result = invoke(["preview", str(source), "--no-types", "--no-format", "--progress", "none"])
     assert result.status == 0, result.stderr
-    assert "+    if __extracted_func_0(member, now):" in result.stdout
-    assert "+        if __extracted_func_0(member, now)" in result.stdout
-    assert "+def __extracted_func_0(member, now):" in result.stdout
+    assert "+    if __extracted_func_0(member, lambda: now):" in result.stdout
+    assert "+        if __extracted_func_0(member, lambda: now)" in result.stdout
+    assert "+def __extracted_func_0(member, _param_0):" in result.stdout
 
 
 def test_the_expression_of_a_place_is_read_back_from_its_text() -> None:
@@ -640,7 +640,7 @@ def can_post(member: Member, floor: int) -> bool:
     if (
         member.is_active
         and not member.is_banned
-        and member.warnings < floor
+        and 0 <= member.warnings < floor
         and len(member.name) > 2
     ):
         return True
@@ -654,7 +654,7 @@ def visible_authors(members: list[Member], floor: int) -> list[str]:
         if (
             member.is_active
             and not member.is_banned
-            and member.warnings < floor
+            and 0 <= member.warnings < floor
             and len(member.name) > 2
         )
     )
@@ -692,5 +692,9 @@ def test_a_typed_run_annotates_the_helper_from_its_sites(tmp_path: Path, mode: s
     """
     generated, errors = _typed(tmp_path, "--types", mode)
     assert "inference failed" not in errors
-    assert "def __extracted_func_0(member: Member, floor: int) -> bool:" in generated
+    (helper,) = helper_definitions(generated)
+    signature = helper.splitlines()[0]
+    assert signature.startswith("def __extracted_func_0(member: Member, ")
+    assert "_typing.Callable[[], int]" in signature and signature.endswith(" -> bool:")
+    assert helper_calls(generated) == ["__extracted_func_0(member, lambda: floor)"] * 2
     assert "Any" not in generated

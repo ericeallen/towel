@@ -71,6 +71,7 @@ from .lexical_scopes import (
     nested_scope_names,
 )
 from .function_scope import function_names
+from .parameters import fresh_parameter_name
 from .models import FunctionNode
 from .module_bindings import global_bindings
 from .bounded_cache import BoundedCache, memoizing
@@ -2094,12 +2095,12 @@ def passes_lambdas_through(expressions: Sequence[Tuple[int, ast.AST]]) -> bool:
 
 
 def has_impure_eager_parameters(
-    substitution: "Substitution", available: Sequence[AbstractSet[str]]
+    substitution: "Substitution", by_value: Sequence[AbstractSet[str]]
 ) -> bool:
     """Whether any eagerly passed parameter argument may be observable when hoisted.
 
-    ``available`` gives, per block, the names its call site can resolve (see
-    ``available_argument_names``). Lambda-lifted parameters and forwarded
+    ``by_value`` gives the names each site may evaluate at the call
+    (``BlockAnalysis._by_value_names``). Lambda-lifted parameters and forwarded
     callees are evaluated inside the helper at the original position, so any
     expression is acceptable there, and a lambda passed through is made the
     same way at the call site (``passes_lambdas_through``). A callee passed
@@ -2111,11 +2112,84 @@ def has_impure_eager_parameters(
     if not substitution.callees_by_value:
         deferred |= set(substitution.params_used_as_callee)
     return any(
-        not is_eagerly_evaluable(expression, available[block_idx])
+        not is_eagerly_evaluable(expression, by_value[block_idx])
         for name, expressions in substitution.param_expressions.items()
         if name not in deferred and not passes_lambdas_through(expressions)
         for block_idx, expression in expressions
     )
+
+
+def defer_uncertain_free_variables(
+    substitution: Substitution,
+    free_variables: AbstractSet[str],
+    blocks: Sequence[Sequence[ast.stmt]],
+    renames: Sequence[Dict[str, str]],
+    by_value: Sequence[AbstractSet[str]],
+    *,
+    already_deferred: AbstractSet[str] = frozenset(),
+) -> Set[str]:
+    """Pass free variables that the call site may not read by value as thunks.
+
+    A free variable read only on some path inside the block must be read
+    where the block read it unless the call site resolves it on every path
+    (``available_argument_names``): a local bound only on some path before
+    the block, a module name the module binds later or nowhere, or a cell of
+    an enclosing function not yet filled would raise at the eager call where
+    the block raised only on the path that read it. The thunk keeps the
+    timing. Cells and rebindable module names also need a thunk when already
+    bound. A joining site keeps thunks that the existing helper requires.
+    """
+    template_renames = renames[0] if renames else {}
+    canonical_to_block = [
+        {
+            canonical: name
+            for name, canonical in (renames[index] if index < len(renames) else {}).items()
+        }
+        for index in range(len(blocks))
+    ]
+
+    def spelling(index: int, template_name: str) -> str:
+        canonical = template_renames.get(template_name, template_name)
+        return canonical_to_block[index].get(canonical, canonical)
+
+    # A parameter whose argument is a bare local name is read eagerly too.
+    deferred = set(substitution.function_params) | set(substitution.params_used_as_callee)
+    for parameter, expressions in substitution.param_expressions.items():
+        if parameter in deferred:
+            continue
+        if any(
+            isinstance(expression, ast.Name) and expression.id not in by_value[index]
+            for index, expression in expressions
+            if index < len(blocks)
+        ):
+            substitution.function_params[parameter] = []
+
+    remaining = set(free_variables)
+    for name in sorted(free_variables | already_deferred):
+        if name not in already_deferred and all(
+            spelling(index, name) in by_value[index] for index in range(len(blocks))
+        ):
+            continue
+        parameter = _fresh_parameter_name(substitution, blocks)
+        for index in range(len(blocks)):
+            substitution.add_mapping(
+                index, ast.Name(id=spelling(index, name), ctx=ast.Load()), parameter
+            )
+        substitution.function_params[parameter] = []
+        remaining.discard(name)
+    return remaining
+
+
+def _fresh_parameter_name(substitution: Substitution, blocks: Sequence[Sequence[ast.stmt]]) -> str:
+    taken = set(substitution.param_expressions) | {
+        node.id
+        for block in blocks
+        for statement in block
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Name)
+    }
+    name, _ = fresh_parameter_name(taken)
+    return name
 
 
 def defer_impure_parameters(

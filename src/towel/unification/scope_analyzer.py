@@ -18,6 +18,9 @@ rebinding) later guards consult.
 """
 
 import ast
+import symtable
+import sys
+from _symtable import LOCAL
 from typing import Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple, Union
 from dataclasses import dataclass, field
 from .builtins import filter_builtins
@@ -465,6 +468,44 @@ def _postpones_annotations(tree: Optional[ast.AST]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class FunctionSymbols:
+    """Bindings of a function that can supply a plain local or a module lookup."""
+
+    plain_locals: FrozenSet[str] = frozenset()
+    globals: FrozenSet[str] = frozenset()
+
+
+def _function_symbols(source: str) -> Dict[Tuple[str, int], FunctionSymbols]:
+    """Index the compiler's scopes by the name and def line in the original source."""
+    try:
+        pending = [symtable.symtable(source, "<towel-scopes>", "exec")]
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    symbols: Dict[Tuple[str, int], FunctionSymbols] = {}
+    while pending:
+        table = pending.pop()
+        pending.extend(table.get_children())
+        if isinstance(table, symtable.Function):
+            key = (table.get_name().strip("<>"), table.get_lineno())
+            if key in symbols:
+                # An implicit compiler scope can share a user function's name and line.
+                symbols[key] = FunctionSymbols()
+                continue
+            if sys.version_info >= (3, 15):
+                plain = frozenset(table.get_locals()).difference(table.get_cells())
+            else:
+                # Before 3.15 is_local() includes CELL and there is no get_cells().
+                # Read the same scope flag that symtable.Symbol uses for its predicates.
+                plain = frozenset(
+                    name
+                    for name in table.get_locals()
+                    if getattr(table.lookup(name), "_Symbol__scope", None) == LOCAL
+                )
+            symbols[key] = FunctionSymbols(plain, frozenset(table.get_globals()))
+    return symbols
+
+
 class ScopeAnalyzer(ScopeVisitor):
     """
     Analyze scopes and identifier bindings in an AST.
@@ -476,6 +517,8 @@ class ScopeAnalyzer(ScopeVisitor):
     def __init__(self) -> None:
         self._external_binding_hazards: Optional[ExternalBindingHazards] = None
         self.analyzed_tree: Optional[ast.AST] = None
+        self._source: Optional[str] = None
+        self._symbols: Optional[Dict[Tuple[str, int], FunctionSymbols]] = None
         self.scope_counter = 0
         self.root_scope: Scope = self._create_scope(None)
         self.current_scope: Scope = self.root_scope
@@ -494,9 +537,11 @@ class ScopeAnalyzer(ScopeVisitor):
         # Every name any code of the analyzed tree binds, by any construct.
         self._bound_anywhere: FrozenSet[str] = frozenset()
 
-    def analyze(self, tree: ast.AST) -> Scope:
+    def analyze(self, tree: ast.AST, *, source: Optional[str] = None) -> Scope:
         """Analyze an AST and return the root scope."""
         self._external_binding_hazards = None
+        self._source = source
+        self._symbols = None
         self.node_scopes.clear()
         self.identifier_bindings.clear()
         self.global_vars.clear()
@@ -514,6 +559,12 @@ class ScopeAnalyzer(ScopeVisitor):
         self.visit(tree)
         self._external_binding_hazards = self._summarize_external_binding_hazards()
         return self.root_scope
+
+    def function_symbols(self, key: Tuple[str, int]) -> FunctionSymbols:
+        """The defining function's compiler evidence, shared by every block in this analysis."""
+        if self._symbols is None:
+            self._symbols = _function_symbols(self._source) if self._source is not None else {}
+        return self._symbols.get(key, FunctionSymbols())
 
     @property
     def external_binding_hazards(self) -> Optional[ExternalBindingHazards]:

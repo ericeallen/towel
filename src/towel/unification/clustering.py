@@ -86,6 +86,7 @@ from .semantic_safety import (
     thunk_reads_possibly_unbound_local,
     module_resolved_names,
     defer_impure_parameters,
+    defer_uncertain_free_variables,
     has_impure_eager_parameters,
     moves_scope_declaration,
     nested_scopes_cross_block_boundary,
@@ -225,17 +226,14 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
                 stable_modules=not self.strict,
             ),
         )
-        # The candidate's arguments are chosen as a pair's are: a module name
-        # the helper may rebind before the candidate's block read it is not
-        # read at the call.
-        by_value = (
-            self._by_value_names(
-                pair.function1_node, pair.block1_nodes, pair.scope_analyzer1, available[0]
+        policy = self._value_policy(
+            (
+                (pair.function1_node, pair.block1_nodes, pair.scope_analyzer1, available[0]),
+                (candidate.function, candidate.nodes, candidate.analyzer, available[1]),
             ),
-            self._by_value_names(
-                candidate.function, candidate.nodes, candidate.analyzer, available[1]
-            ),
+            cluster_renames,
         )
+        by_value = policy.by_value_names
         defer_impure_parameters(
             subst2, pair.block1_nodes, by_value, callees_by_value=not self.strict
         )
@@ -248,16 +246,21 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
             self._declared_python_for(path) or (3, 11)
             for path in (pair.file_path, pair.file_path2, candidate.file_path)
         )
-        policy = self._value_policy(
-            (
-                (pair.function1_node, pair.block1_nodes, pair.scope_analyzer1, available[0]),
-                (candidate.function, candidate.nodes, candidate.analyzer, available[1]),
-            ),
-            cluster_renames,
-        )
         run = run_syntax.get()
         memo = run.cluster_helpers if run is not None and memoizing() else None
         key = memo.key(template, candidate.nodes, subst2, policy, oldest_python) if memo else None
+        # The memo locates the unifier's expressions by their paths in the
+        # source. A required free-variable thunk adds synthetic Name arguments.
+        eager = defer_uncertain_free_variables(
+            subst2,
+            template.free_vars,
+            (pair.block1_nodes, candidate.nodes),
+            cluster_renames,
+            by_value,
+            already_deferred=template.deferred_free_vars,
+        )
+        if eager != template.free_vars:
+            return None
         built = memo.built.get(key) if memo is not None and key is not None else None
         if built is None:
             try:
@@ -299,7 +302,7 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
             built.restore_flags(subst2)
         if dict(built.order) != template.param_order or built.body != template.func_def_dump:
             return None
-        if has_impure_eager_parameters(subst2, available):
+        if has_impure_eager_parameters(subst2, by_value):
             return None
         # The helper returns a fixed tuple; the candidate may read after its
         # block only names that map into it, and its call assigns them all.
@@ -369,10 +372,8 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
             site=candidate.site,
         ):
             return None
-        # An existing eager free-variable parameter snapshots a module
-        # binding before ordinary callees can rebind it between reads. Only
-        # a helper with a caller lookup thunk can accept that clustered site.
-        # Comprehension targets do not shadow the enclosing function's lookup.
+        # The existing helper already has a fixed signature. Each eager free
+        # variable must qualify under the joining site's own binding and spelling.
         free_positions = free_variable_positions(template.param_order, subst2)
         eager_free_names = {
             argument.id
@@ -383,15 +384,7 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
             for index, argument in enumerate(node.args)
             if index in free_positions and isinstance(argument, ast.Name)
         }
-        # Nor does the function's lookup see the targets of a comprehension
-        # around an expression candidate, which are the names read there.
-        if self._rebindable_module_names(
-            module_resolved_names(
-                candidate.function, candidate.analyzer, eager_free_names, exact=True
-            )
-            - comprehension_locals(candidate.nodes),
-            candidate.analyzer,
-        ):
+        if eager_free_names - by_value[1]:
             return None
         if builtins_passed(
             call_node2,
@@ -811,6 +804,7 @@ class Clustering(InsertionPoints, HelperPlacement, BlockAnalysis, ProjectPythonV
         """Everything the template carries that a clustered call depends on, hashable."""
         return TemplateKey(
             self._sid(template.pair.block1_nodes),
+            template.deferred_free_vars,
             frozenset(template.free_vars),
             frozenset(template.enclosing_names),
             template.is_value_producing,

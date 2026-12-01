@@ -124,15 +124,19 @@ class ValuePolicy:
     """Relaxed: no program observes how long an argument's value is held."""
     plain_values: bool = False
     """Relaxed: reading an attribute, subscripting, comparing and arithmetic have no side effects."""
-    available: Sequence[AbstractSet[str]] = ()
+    by_value_names: Sequence[AbstractSet[str]] = ()
     """Per block, the names its call site may read by value wherever the helper used them:
-    those it is sure to resolve, less module names a callee may rebind between reads."""
+    the names admitted by BlockAnalysis._by_value_names."""
     renames: Sequence[Mapping[str, str]] = ()
     """Per block, the hygienic renames of its names to the helper's spelling."""
     certain_names: FrozenSet[str] = frozenset()
     """Relaxed: module-level and builtin names every site is sure to resolve, which the
     helper reads without failing. Across modules only builtin names qualify,
     subject to the shared helper's namespace checks during placement."""
+
+    def names_at(self, index: int) -> AbstractSet[str]:
+        """A policy without site evidence only admits expressions that read no names."""
+        return self.by_value_names[index] if index < len(self.by_value_names) else frozenset()
 
 
 STRICT = ValuePolicy()
@@ -260,27 +264,19 @@ class _PrefixScan:
         """Whether thunk ``name``, evaluated here, may be evaluated at the call; it ends the prefix if not."""
         if name in self.found or not _single_use(self.helper, name):
             return False
-        if self.policy.plain_values and (
-            self._reads_rebound(name) or not self._reads_only_available(name)
-        ):
-            # Relaxed mode also declines to move a read of a name past the
-            # prefix's own binding of it, or a read the call site might not
-            # resolve; strict mode's immutable results read no name.
+        if not self._reads_only_by_value_names(name):
+            return False
+        if self.policy.plain_values and self._reads_rebound(name):
             return False
         if not (self.policy.any_result or _immutable_thunk_results(self.substitution, name)):
             return False
         self.found.append(name)
         return True
 
-    def _reads_only_available(self, name: str) -> bool:
-        """Whether every site's expression reads only names its call site is sure to resolve.
-
-        A free variable that may be unbound was made a thunk so that the
-        helper reads it where the block did (``thunk_of_possibly_unbound_local``).
-        """
-        available = self.policy.available
+    def _reads_only_by_value_names(self, name: str) -> bool:
+        """Every eager read, including a thunk restored to a value, needs its site's proof."""
         return all(
-            index < len(available) and loaded_names(expr) <= available[index]
+            loaded_names(expr) <= self.policy.names_at(index)
             for index, expr in self.substitution.param_expressions.get(name, ())
         )
 
@@ -358,10 +354,9 @@ def _movable_anywhere(
         once: Optional[bool] = None
         varies = False
         for index, expression in expressions:
-            available = policy.available[index] if index < len(policy.available) else frozenset()
             if not isinstance(expression, ast.expr):
                 break
-            if is_eagerly_evaluable(expression, available):
+            if is_eagerly_evaluable(expression, policy.names_at(index)):
                 continue
             varies = True
             if policy.any_result and _constant_display(expression):

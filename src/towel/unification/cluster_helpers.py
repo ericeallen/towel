@@ -65,6 +65,7 @@ class _Construction(NamedTuple):
     candidate_block: str
     substitution: StoredSubstitution
     source_parameters: tuple[str, ...]
+    deferred_free_variables: frozenset[str]
     free_variables: frozenset[str]
     helper_name: str
     enclosing_names: frozenset[str]
@@ -120,6 +121,7 @@ class ClusterHelperMemo:
             structural_id(candidate),
             store_substitution(substitution, (nodes, candidate), substitution.hygienic_renames),
             template.source_parameters,
+            template.deferred_free_vars,
             frozenset(template.free_vars),
             name,
             enclosing,
@@ -130,6 +132,6 @@ class ClusterHelperMemo:
             oldest_python,
             policy.any_result,
             policy.plain_values,
-            tuple(frozenset(site & names) for site in policy.available),
+            tuple(frozenset(site & names) for site in policy.by_value_names),
             policy.certain_names & names,
         )

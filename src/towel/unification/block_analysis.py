@@ -63,6 +63,7 @@ from .extraction_policy import overlaps_protected
 from .block_signature import BlockSignature, BlockSignatureIndex, extract_block_signature
 from .bounded_cache import memoizing
 from .builtins import BUILTIN_NAMES
+from .class_private import function_mangling_classes, mangled
 from .extractor import has_complete_return_coverage, is_value_producing
 from .function_scope import code_names, function_names, identifiers, scope_moving_names
 from .frame_ownership import FrameOwnership, frame_ownership
@@ -90,7 +91,7 @@ from .semantic_safety import (
 from .thunk_inlining import ValuePolicy
 from .if_binding_transfer import IfBindingTransfer, IfTransferSite, certify_if_binding_transfer
 from .return_source_uses import return_statement_usages
-from .statement_facts import loaded_names, memoized_per_node, statement_facts
+from .statement_facts import memoized_per_node, statement_facts
 from .static_positions import (
     TYPING_FORMS_BY_NAME,
     TranslationKeywords,
@@ -103,6 +104,7 @@ from .literal_windows import CheckedWindow, exceeds_literal_parameter_limit
 from .structural_memo import load_substitution, store_substitution
 from .ast_paths import has_shared_expressions
 from .expression_sites import (
+    comprehension_locals,
     expression_signature,
     expression_site,
     is_expression_block,
@@ -988,20 +990,6 @@ class BlockAnalysis(EngineState):
             source_digest=self._module_digest(function),
         )
 
-    def _rebindable_module_names(
-        self, names: AbstractSet[str], analyzer: ScopeAnalyzer
-    ) -> FrozenSet[str]:
-        """Of the module-level ``names`` a site reads, those a callee may rebind between reads.
-
-        Strict mode counts them all, and passes none by value. Relaxed mode
-        takes the module's functions, classes and imports as fixed
-        (``stable_module_names``); module data stays rebindable.
-        """
-        module = analyzer.analyzed_tree
-        if self.strict or not isinstance(module, ast.Module):
-            return frozenset(names)
-        return frozenset(names) - stable_module_names(module)
-
     def _by_value_names(
         self,
         function: FunctionNode,
@@ -1009,23 +997,28 @@ class BlockAnalysis(EngineState):
         analyzer: ScopeAnalyzer,
         available: AbstractSet[str],
     ) -> FrozenSet[str]:
-        """The names an argument for ``nodes`` may read at the call, wherever the helper used it.
+        """Names bound at the call whose lookup can move across the helper's effects.
 
-        ``available`` holds the names the call resolves. The helper runs code
-        between the call and the block's own read, and that code may rebind a
-        module name (``_rebindable_module_names``): module data in relaxed
-        mode, any module name in strict mode. A read of one stays where the
-        block had it, as a thunk, or the site is declined. Every by-value
-        argument is chosen against this set, for a pair and for a site added
-        to a cluster's helper alike; an enclosing function's variable that a
-        nested function rebinds declines the block earlier
-        (``rebound_external_names``).
+        A callee can write a cell of this function or resume the frame that owns
+        a free variable. Only plain locals belong exclusively to this frame.
+        Relaxed mode also assumes stable module functions, classes and imports.
         """
-        read: Set[str] = set().union(*(loaded_names(node) for node in nodes))
-        rebindable = self._rebindable_module_names(
-            module_resolved_names(function, analyzer, read), analyzer
-        )
-        return frozenset(available) - rebindable
+        module = analyzer.analyzed_tree
+        if not isinstance(module, ast.Module):
+            return frozenset()
+        site = expression_site(nodes)
+        scope = site.compiler_scope if site is not None else None
+        symbols = analyzer.function_symbols(scope or (function.name, function.lineno))
+        owner = function_mangling_classes(module).get(function)
+        eligible = symbols.plain_locals
+        if not self.strict:
+            module_names = symbols.globals & stable_module_names(module)
+            eligible |= module_names.difference(
+                mangled(name, owner) for name in comprehension_locals(nodes)
+            )
+        if owner is None:
+            return eligible & available
+        return frozenset(name for name in available if mangled(name, owner) in eligible)
 
     def _value_policy(
         self,
@@ -1057,7 +1050,7 @@ class BlockAnalysis(EngineState):
         return ValuePolicy(
             any_result=not self.strict,
             plain_values=not self.strict,
-            available=tuple(by_value),
+            by_value_names=tuple(by_value),
             renames=tuple(renames),
             certain_names=certain if not self.strict else frozenset(),
         )

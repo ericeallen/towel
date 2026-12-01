@@ -470,6 +470,7 @@ class HelperTemplate:
     # an occurrence may join only where its function declares alike.
     declared: Tuple[FrozenSet[str], FrozenSet[str]] = (frozenset(), frozenset())
     source_parameters: Tuple[str, ...] = ()
+    deferred_free_vars: FrozenSet[str] = frozenset()
 
 
 EXPRESSION_COUNT_PREFIX = "expression "

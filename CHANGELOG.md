@@ -40,13 +40,13 @@ release numbers; see the
   function as changed: the console's "Would change N file(s)" and JSON
   `applied_by_file` name only files whose bytes the run rewrote, also when a
   run stops at its time limit.
-- A function that joins a helper two others already share no longer passes
-  module data by value (present since 2.0, in both modes). Its call read a
-  global such as `G` before the helper ran a function that changes `G`, so the
-  block saw the old value. Each argument the call evaluates now reads only
-  names no code in the helper can rebind first, by the rule a pair of blocks
-  already followed: in relaxed mode a module's functions, classes and imports;
-  in strict mode no module name. Any other read stays where the block had it.
+- A helper can resume a generator that changes a caller's closure cell before
+  the extracted code reads it. Since 2.0, both modes could pass the old value
+  to the helper, even choosing the wrong exception handler. Pairs of blocks
+  and later sites joining their helper now defer reads of closure cells and
+  free variables, or leave the site alone. This also fixes early reads of
+  module data in tuple arguments and at joining sites. Relaxed mode still
+  passes stable module functions, classes and imports by value.
 
 ### Validation
 

@@ -55,6 +55,7 @@ import ast
 import functools
 import io
 import keyword
+import sys
 import tokenize
 from dataclasses import dataclass, replace
 from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
@@ -115,6 +116,7 @@ class ExpressionSite:
     unbound_names: FrozenSet[str] = frozenset()
     statement_line: int = 0
     comprehension_iterables: Tuple[Tuple[str, str], ...] = ()
+    compiler_scope: Optional[Tuple[str, int]] = None
 
     @property
     def first_line(self) -> int:
@@ -309,6 +311,7 @@ class _Place:
     shares_parentheses: bool = False
     unbound_names: FrozenSet[str] = frozenset()
     comprehension_iterables: Tuple[Tuple[str, str], ...] = ()
+    compiler_scope: Optional[Tuple[str, int]] = None
 
     def within(self, *, tests_truth: bool = False, shares_parentheses: bool = False) -> "_Place":
         return replace(self, tests_truth=tests_truth, shares_parentheses=shares_parentheses)
@@ -488,6 +491,15 @@ def _in_comprehension(
         yield from _in_expression(generator.iter, current.within(), min_lines)
         if index == 0:
             current = current.entering(frozenset().union(*targets))
+            # The replacement call runs in this implicit function. From 3.12
+            # list, set and dict comprehensions run inline in the enclosing frame.
+            if isinstance(comprehension, ast.GeneratorExp) or sys.version_info < (3, 12):
+                name = (
+                    "genexpr"
+                    if isinstance(comprehension, ast.GeneratorExp)
+                    else type(comprehension).__name__.lower()
+                )
+                current = replace(current, compiler_scope=(name, comprehension.lineno))
         # A target is stored, not evaluated; what it subscripts is.
         yield from _in_expression(generator.target, current.within(), min_lines, is_value=False)
         current = current.binding(generator)
@@ -526,6 +538,7 @@ def _site(expression: ast.expr, place: _Place) -> ExpressionSite:
         unbound_names=place.unbound_names,
         statement_line=place.statement_line,
         comprehension_iterables=place.comprehension_iterables,
+        compiler_scope=place.compiler_scope,
     )
 
 

@@ -48,6 +48,7 @@ from tests.test_builtins_across_modules import (
     _refactor as _refactor_modules,
     _run as _run_check,
 )
+from tests.test_candidate_index import analyzed_functions
 from tests.test_callback_parameters import (
     helper_calls,
     refactored,
@@ -1856,6 +1857,38 @@ def test_at_most_once_excludes_loops_comprehensions_and_deferred_bodies(
     helper = ast.parse(f"def h(p, c, xs):\n    {body}\n").body[0]
     assert isinstance(helper, ast.FunctionDef)
     assert _evaluated_at_most_once(helper, "p") is once
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize(
+    "capture",
+    [
+        "reader = lambda: cell",
+        "reader = (cell for _ in ())",
+        "reader = [lambda: cell for _ in ()]",
+        # A method skips the class namespace, including its same-spelled attribute.
+        "class Reader:\n            cell = 0\n            def read(self): return cell",
+    ],
+)
+def test_only_frame_private_lexical_names_can_be_passed_by_value(
+    tmp_path: Path, strict: bool, capture: str
+) -> None:
+    path = tmp_path / "bindings.py"
+    path.write_text(f"""\
+def outside():
+    free = 1
+
+    def measured(plain, cell):
+        {capture}
+        return plain, cell, free
+
+    return measured
+""")
+    function = next(f for f in analyzed_functions([str(path)]) if f.node.name == "measured")
+    engine = UnificationRefactorEngine(strict=strict)
+    assert engine._by_value_names(
+        function.node, function.node.body, function.scope_analyzer, {"plain", "cell", "free"}
+    ) == {"plain"}
 
 
 def test_by_value_checks_share_module_rebindings() -> None:

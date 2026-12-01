@@ -141,6 +141,7 @@ class TemplateKey(NamedTuple):
     """Everything a helper template carries that a clustered call site depends on."""
 
     block_id: str
+    deferred_free_vars: FrozenSet[str]
     free_vars: FrozenSet[str]
     enclosing_names: FrozenSet[str]
     is_value_producing: bool
