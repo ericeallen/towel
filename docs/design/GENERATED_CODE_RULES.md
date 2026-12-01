@@ -197,9 +197,11 @@ Differing subexpressions become parameters, but moving an expression to a
 call's argument list can change when or how often it runs. Towel chooses the
 argument form accordingly:
 
-- Literals, names definitely available at the call site, and tuples of those
-  can be passed eagerly.
-- A name that may not be available on every path is deferred in a thunk.
+- Literals, definitely bound frame-private locals, and tuples of those can
+  be passed eagerly. Relaxed mode also admits available, stable module
+  functions, classes and imports.
+- A name that may be unavailable or rebound before its use stays deferred.
+  This includes closure cells, module data and ordinary builtin lookups.
 - Other expressions are deferred so their original evaluation order, count
   and conditions are retained.
 - Expressions using names bound inside the extracted block are lambda-lifted:
@@ -213,9 +215,13 @@ are distinct, as are positive and negative floating zero. Compiler-pooled
 literal identities need separate source and interpreter evidence. Towel keeps
 compound literal pools intact or declines a move whose identity it cannot prove.
 
-A deferred expression can become eager only when every caller proves an
-immutable result and the helper evaluates it once, unconditionally, before any
-effect. Contiguous eligible thunk parameters can be reordered within their
+The leading-thunk rule requires one unconditional evaluation before any
+conflicting access or possible failure. A first store to a private local
+can precede it. A store visible outside the frame, including a walrus
+assignment to a global or nonlocal, ends the prefix in both modes. An
+exception raised by the argument must leave earlier stores visible.
+Strict mode additionally requires an immutable result at every caller.
+Contiguous eligible thunk parameters can be reordered within their
 positional-only or ordinary signature segment to follow that evaluation order.
 They never cross a fixed parameter or the `/` boundary. Defaults, keyword-only
 and variadic signatures are left alone. Calls, properties, subscriptions and

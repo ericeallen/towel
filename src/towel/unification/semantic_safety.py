@@ -55,6 +55,7 @@ from .class_private import (
     function_mangling_classes,
     is_class_private,
     mangled,
+    mangling_classes,
     rewritten_identifiers,
 )
 from .expression_sites import comprehension_locals, expression_site, is_expression_block
@@ -1418,9 +1419,9 @@ def _stable_bindings_of(node: ast.AST) -> Mapping[str, int]:
         elif isinstance(item, (ast.Global, ast.Nonlocal)):
             other.update(item.names)
     # A function at any depth that declares the name ``global`` may rebind it.
-    for item in ast.walk(module):
+    for item, owner in mangling_classes(module).items():
         if isinstance(item, ast.Global):
-            other.update(item.names)
+            other.update(mangled(name, owner.name if owner else None) for name in item.names)
     return {name: index for name, index in certain.items() if name not in other}
 
 
@@ -1697,7 +1698,7 @@ def call_site_names(
     *,
     stable_modules: bool,
 ) -> FrozenSet[str]:
-    """The names an argument written where ``block`` stands may read by value.
+    """The names an argument written where ``block`` stands is sure to resolve.
 
     ``available_argument_names``, and with ``stable_modules`` (relaxed mode)
     the module's functions, classes and imports that a read inside

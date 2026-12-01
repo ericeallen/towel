@@ -77,10 +77,14 @@ calls `_param_0()` exactly where the expression used to be.
 
 A `lambda:` appears only where it is needed: when the expression runs after
 something else in the block, runs repeatedly, runs only under a condition, or
-runs inside a `try` that could catch its failure. Constants, variables,
-module-level functions and classes, and expressions the helper evaluates first
-are passed as themselves. If one call needs a `lambda:` for a parameter, every
-call passes one for it. Strict mode passes fewer expressions as themselves, so
+runs inside a `try` that could catch its failure. Constants and already
+bound variables private to the caller can be passed directly. Relaxed mode
+also passes stable module functions, classes and imports directly. A
+callback can change a closure variable, module data or even a builtin, so
+those lookups stay where the original code made them. A store matters too.
+If the block sets a global before an argument raises, the exception handler
+must still see the new value. If one call needs a `lambda:` for a parameter,
+every call passes one for it. Strict mode passes fewer expressions as themselves, so
 its calls hold more of these.
 
 ## A `lambda` that takes an argument

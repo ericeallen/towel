@@ -45,8 +45,15 @@ release numbers; see the
   to the helper, even choosing the wrong exception handler. Pairs of blocks
   and later sites joining their helper now defer reads of closure cells and
   free variables, or leave the site alone. This also fixes early reads of
-  module data in tuple arguments and at joining sites. Relaxed mode still
-  passes stable module functions, classes and imports by value.
+  module data in tuple arguments and at joining sites.
+- Turning a deferred argument back into a value now preserves the order of
+  reads, writes and exceptions in both modes. In relaxed mode a callback
+  could run before the helper read module data or a builtin, or before it
+  wrote a global. In either mode an argument that raised could skip a store
+  the exception handler should have seen. The same rule covers assignment
+  expressions and nonlocal stores. Relaxed mode still passes stable module
+  functions, classes and imports by value and now recognizes class-private
+  global declarations that can change such a binding.
 
 ### Validation
 

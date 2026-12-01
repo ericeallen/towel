@@ -2179,9 +2179,11 @@ and strict mode withdraws both.
 itself when one of these holds for it at every call site.
 
 1. *It gives the same value wherever it is evaluated, and cannot fail.* A
-   constant; a name the call site is sure to resolve; a module-level function,
-   class or imported module (the third assumption); a tuple of those. A
-   module-level name qualifies when the module's own code agrees with the
+   constant, a definitely bound frame-private local, a stable module function,
+   class or import (the third assumption), or a tuple of those. An enclosing
+   binding or a local captured in a closure can change before its original
+   use. An ordinary builtin can change too.
+   A module-level name qualifies when the module's own code agrees with the
    assumption: every statement binding it is a `def`, a `class` or an import,
    one of them stands at the top level outside any branch or `try`, nothing
    deletes it, and no function declares it `global`. Module data (`LIMIT = 3`,
@@ -2202,16 +2204,18 @@ itself when one of these holds for it at every call site.
 2. *The helper evaluates it exactly once on every path, and nothing it does
    before could change its value or fail.* Passing by value moves the
    expression to the call, ahead of every step the helper takes before it,
-   so each of those steps must neither run code nor fail: binding a name,
-   reading one that is sure to be bound (a parameter, a name the prefix has
-   bound, or a module function, class, import or builtin every site
-   resolves), building a display of such values, and an `if` whose tests
-   are `is` or `is not` comparisons of such values and which only assigns
-   names. The expression may itself call something, read attributes and
+   so each step must preserve its dependencies and exception order. The
+   prefix can read a parameter, a private local it has already bound, or a
+   stable module name admitted at every site. A first store to a private
+   local qualifies. A store to an existing local may run a finalizer.
+   A global, nonlocal, attribute or subscript store ends the prefix, including
+   a global or nonlocal assignment in a walrus expression. Displays and
+   branches with identity tests qualify when each step meets the same rule.
+   The expression may itself call something, read attributes and
    subscripts, and fail; it is then evaluated at the call exactly where the
    block would have evaluated it first, and two such expressions keep the
-   block's order. It must read only names its call site is sure to resolve,
-   and none that the prefix rebinds. Anything that can fail ends the
+   block's order. Every name it reads must qualify under rule 1 at its site
+   and retain its binding across the prefix. Anything that can fail ends the
    prefix, whatever the second assumption says: a plain value has no side
    effects, but it can raise, and the exception a program raises, and when,
    must not change. So an attribute read, a subscript, an operator, a
@@ -2625,3 +2629,31 @@ file and line. Relaxed mode redirects when this scan is clean. Strict mode
 also requires a complete consumer scope, inferred by the same project/package
 anchors as rename-helpers or declared with --complete-scope on dry or preview,
 and no ownership transfer at any redirected calling site.
+
+## 2026-12-01: Preserve dependencies and exception order when passing arguments by value
+
+Master control's 1827Z ruling applies Eric's decisions 20261115T0038-a7ak
+and 20261115T1903-frht. AKB 20261130T2359-z2de confirms that an ordinary
+callback changing module data is in scope in relaxed mode. The release
+brief is `briefs/effect-order-fix.md` at `201beb8` in the 2.0.2 release plan.
+
+Both choosing an argument by value and inlining a previously deferred
+argument move a computation earlier. Bernstein's dependence conditions
+exclude read/write, write/read and write/write conflicts. A callback has
+unknown reads and writes. A possible exception adds an ordering constraint
+even when those sets are empty. For example, moving `~1.5` before
+`global X; X = 5` changes the value seen by the exception handler.
+
+Each caller supplies one set of eligible names. In either mode its local
+names must be definitely bound and private to its frame. Relaxed mode also
+admits stable module functions, classes and imports that the caller resolves.
+The prefix uses the intersection of the site proofs, subject to helper
+placement. Strict mode permits no external reads in that prefix. Both modes
+keep the order of an argument and any visible store.
+
+The compiler's scope classification distinguishes plain locals from closure
+cells. A hand-written walk would need to reproduce Python's rules for
+comprehensions, nested scopes and class-private names. Compiled code objects
+provide an independent check through `co_cellvars`. Precise analysis of all
+writers could recover some captures that are never rebound. The release
+defers them conservatively.

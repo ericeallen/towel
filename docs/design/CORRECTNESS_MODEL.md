@@ -171,15 +171,18 @@ describe belong to that version.
   `super()`, including aliases, needs the original class cell and receiver;
   it moves only when the method-helper checks establish that context (see
   *Method insertion*). These checks do not protect frame or source inspection.
-- **Names the call site may not resolve.** A free variable is passed eagerly
-  only when the call site resolves it on every path: a local bound on every
-  path before the block, a module name bound on every path before the
-  top-level statement holding the function and never deleted, or a binding
-  of an enclosing function made before the inner function's definition. Any
-  other free variable (a module name bound later, a cell of an enclosing
-  function not yet filled) is passed as a thunk so it is read where the block
-  read it. A call site whose thunk would read a *local* of its own function
-  that may be unbound there is declined instead: the block raised
+- **Names a helper can read by value.** A local must be definitely bound
+  and private to the caller's frame. A callback can change a captured
+  local, resume an enclosing generator, reassign module data or replace
+  an ordinary builtin. Such lookups stay at their original use. Relaxed
+  mode also admits stable module functions, classes and imports that the
+  caller resolves. Both modes preserve dependencies and exception order
+  when a deferred argument becomes eager. The prefix may initialize a
+  private local and read bound private names. In relaxed mode it may also
+  read a module name that qualifies at every site. A visible store, a
+  possible failure or an operation that can call user code ends the prefix.
+  A call site whose thunk would read a *local* of its own function that may
+  be unbound there is declined instead: the block raised
   `UnboundLocalError` reading it, the thunk raises `NameError` reading an
   unfilled closure cell, and a handler for `UnboundLocalError` stops matching.
   This gives up extractions whose read of such a local can never happen

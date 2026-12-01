@@ -32,7 +32,7 @@ after the thunk's effects instead of before them. That is decided step by
 step, in CPython's evaluation order, by an allowlist (``_effect_free``):
 building a tuple, list, set or dict display, a lambda without defaults or
 with effect-free ones, an f-string's joining, a constant, a negative number,
-binding a name, looking up a method of a string or bytes literal
+initializing a private local, looking up a method of a string or bytes literal
 (``''.join``), and reading a name that is sure to be bound, which is a
 parameter of the helper or a name its prefix has already bound. Every other
 step is an effect, and so is every form the allowlist does not name. Among
@@ -49,11 +49,11 @@ Relaxed mode passes arguments by value and keeps a thunk only where one is
 clearly necessary (docs/DECISIONS.md, "Relaxed mode passes arguments by
 value"). ``ValuePolicy`` carries what it assumes. The prefix rule is the
 same, with three differences: a thunk's result need not be immutable
-(``any_result``); a module-level or builtin name every site resolves is read
-without failing (``certain_names``); and an ``if`` whose tests and values
+(``any_result``); a module binding every site proves stable can be read
+(``certain_names``); and an ``if`` whose tests and values
 can neither fail nor run code, and which only assigns names, does not end
 the prefix (``_quiet_branch``). Every site's expression must read only names
-its call site is sure to resolve. An expression, with or without a call, is
+its site can read across an unknown call. An expression, with or without a call, is
 never moved past a step that can fail: plain values have no side effects,
 but they can raise, and the exception the program raises must not change.
 """
@@ -80,6 +80,7 @@ from typing import (
 )
 
 from .compiler_literals import immutable_literal_value
+from .lexical_scopes import nested_scope_names
 from .semantic_safety import is_eagerly_evaluable
 from .statement_facts import loaded_names
 from .substitution import Substitution
@@ -92,8 +93,6 @@ class _Kind(Enum):
     """A set or dict display hashes an element or key, and compares it with any it collides with."""
     MERGE = "merge"
     """``**m`` in a dict display or a call reads the mapping's keys and items."""
-    READ = "read"
-    """An augmented assignment reads its target name before evaluating its value."""
 
 
 @dataclass(frozen=True)
@@ -130,9 +129,8 @@ class ValuePolicy:
     renames: Sequence[Mapping[str, str]] = ()
     """Per block, the hygienic renames of its names to the helper's spelling."""
     certain_names: FrozenSet[str] = frozenset()
-    """Relaxed: module-level and builtin names every site is sure to resolve, which the
-    helper reads without failing. Across modules only builtin names qualify,
-    subject to the shared helper's namespace checks during placement."""
+    """Relaxed: external reads every site permits across an unknown call, restricted
+    to names available in the helper namespace."""
 
     def names_at(self, index: int) -> AbstractSet[str]:
         """A policy without site evidence only admits expressions that read no names."""
@@ -216,16 +214,11 @@ class _PrefixScan:
         self.thunks = thunks
         self.translation = _Translation(substitution, policy)
         self.found: List[str] = []
-        self.bound: FrozenSet[str] = _parameter_names(helper.args)
-        # Names the prefix binds, which a site's expression must not read.
-        self.rebound: Set[str] = set()
-        self._own_names = _parameter_names(helper.args) | {
-            node.id
-            for node in ast.walk(helper)
-            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
-        }
-        # Module-level and builtin names the helper reads as its sites do.
-        self._certain = policy.certain_names - self._own_names
+        parameters = _parameter_names(helper.args)
+        scope = nested_scope_names(helper)
+        external = policy.certain_names - scope.local - scope.declared_nonlocal
+        self.fresh = scope.local - parameters
+        self.names = _PrefixNames(parameters | external, self.fresh)
 
     def block(self, statements: Sequence[ast.stmt]) -> bool:
         """Scan ``statements``; whether what follows them is still part of the prefix."""
@@ -233,9 +226,9 @@ class _PrefixScan:
             if isinstance(statement, (ast.Global, ast.Nonlocal, ast.Pass)):
                 continue
             if self.policy.plain_values:
-                bound = _quiet_branch(statement, self.bound | self._certain)
-                if bound is not None:
-                    self.rebound |= bound
+                after = _quiet_branch(statement, self.names)
+                if after is not None:
+                    self.names = after
                     continue
             steps, complete = _evaluation_prefix(statement)
             for step in steps:
@@ -250,15 +243,11 @@ class _PrefixScan:
         thunk = _thunk_name(step, self.thunks)
         if thunk is not None:
             return self._thunk(thunk)
-        if _effect_free(step, self.bound):
-            self.bound = self.bound | _names_bound_by(step)
-            self.rebound |= _names_bound_by(step)
-            return True
-        return (
-            isinstance(step, ast.Name)
-            and isinstance(step.ctx, ast.Load)
-            and step.id in self._certain
-        )
+        after = self.names.after(step)
+        if after is None:
+            return False
+        self.names = after
+        return True
 
     def _thunk(self, name: str) -> bool:
         """Whether thunk ``name``, evaluated here, may be evaluated at the call; it ends the prefix if not."""
@@ -283,7 +272,7 @@ class _PrefixScan:
     def _reads_rebound(self, name: str) -> bool:
         """Whether a site's expression reads a name the prefix has bound before it."""
         return any(
-            self.translation.at_site(index, self.rebound) & loaded_names(expr)
+            self.translation.at_site(index, self.fresh - self.names.fresh) & loaded_names(expr)
             for index, expr in self.substitution.param_expressions.get(name, ())
         )
 
@@ -404,55 +393,75 @@ def _constant_element(expression: ast.expr) -> bool:
     return isinstance(expression, ast.Constant) or _constant_display(expression)
 
 
-def _quiet_branch(statement: ast.stmt, bound: AbstractSet[str]) -> Optional[FrozenSet[str]]:
-    """The names an ``if`` that only assigns names may bind; None for any other statement.
+@dataclass(frozen=True)
+class _PrefixNames:
+    """Readable on every path, and private locals still unbound on every path.
 
-    Every path through such a statement can neither fail nor run code, and
-    falls through to the next statement: its values are effect-free given
-    ``bound``, the names sure to be bound before it, its tests are identity
-    comparisons of such values (whose truth is a ``bool``), and it holds
-    nothing but assignments to names, ``pass`` and more of the same.
+    At entry a helper owns its new frame. No admitted step publishes a local
+    binding outside it. Replacing even a private value could run its finalizer.
     """
+
+    readable: FrozenSet[str]
+    fresh: FrozenSet[str]
+
+    def after(self, step: Step) -> Optional[_PrefixNames]:
+        """Advance only across a step that commutes with an unknown, possibly raising call."""
+        if not _effect_free(step, self):
+            return None
+        if isinstance(step, ast.Name) and isinstance(step.ctx, ast.Store):
+            return _PrefixNames(self.readable | {step.id}, self.fresh - {step.id})
+        return self
+
+    def through(self, steps: Iterator[Step]) -> Optional[_PrefixNames]:
+        names = self
+        try:
+            for step in steps:
+                after = names.after(step)
+                if after is None:
+                    return None
+                names = after
+        except _Stop:
+            return None
+        return names
+
+
+def _quiet_branch(statement: ast.stmt, names: _PrefixNames) -> Optional[_PrefixNames]:
+    """A falling-through identity test whose arms only initialize private locals."""
     if not isinstance(statement, ast.If):
         return None
-    assigned: Set[str] = set()
-    pending: List[ast.stmt] = [statement]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, ast.If):
-            if not _identity_test(current.test, bound):
-                return None
-            pending.extend([*current.body, *current.orelse])
-        elif isinstance(current, ast.Assign):
-            if not effect_free(current.value, bound):
-                return None
-            for target in current.targets:
-                if not isinstance(target, ast.Name):
-                    return None
-                assigned.add(target.id)
-        elif isinstance(current, ast.AnnAssign):
-            if not isinstance(current.target, ast.Name):
-                return None
-            if current.value is not None:
-                if not effect_free(current.value, bound):
-                    return None
-                assigned.add(current.target.id)
-        elif not isinstance(current, ast.Pass):
-            return None
-    return frozenset(assigned)
-
-
-def _identity_test(test: ast.expr, bound: AbstractSet[str]) -> bool:
-    """Whether ``test`` is ``a is b`` or ``a is not b`` over effect-free operands, or ``not`` of one."""
-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        return _identity_test(test.operand, bound)
-    return (
+    test = statement.test
+    while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        test = test.operand
+    if not (
         isinstance(test, ast.Compare)
         and len(test.ops) == 1
         and isinstance(test.ops[0], (ast.Is, ast.IsNot))
-        and effect_free(test.left, bound)
-        and effect_free(test.comparators[0], bound)
-    )
+    ):
+        return None
+    left = names.through(_walk(test.left))
+    tested = left.through(_walk(test.comparators[0])) if left is not None else None
+    if tested is None:
+        return None
+    yes = _quiet_arm(statement.body, tested)
+    no = _quiet_arm(statement.orelse, tested)
+    if yes is None or no is None:
+        return None
+    return _PrefixNames(yes.readable & no.readable, yes.fresh & no.fresh)
+
+
+def _quiet_arm(statements: Sequence[ast.stmt], names: _PrefixNames) -> Optional[_PrefixNames]:
+    for statement in statements:
+        if isinstance(statement, ast.Pass):
+            continue
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            steps, complete = _evaluation_prefix(statement)
+            after = names.through(iter(steps)) if complete else None
+        else:
+            after = _quiet_branch(statement, names)
+        if after is None:
+            return None
+        names = after
+    return names
 
 
 def _evaluated_at_most_once(helper: ast.FunctionDef, name: str) -> bool:
@@ -580,15 +589,12 @@ def effect_free(expression: ast.expr, bound: AbstractSet[str] = frozenset()) -> 
     boolean operator, a conditional expression, a chained comparison, a
     comprehension) is not judged effect-free.
     """
-    names = frozenset(bound)
-    try:
-        for step in _walk(expression):
-            if not _effect_free(step, names):
-                return False
-            names = names | _names_bound_by(step)
-    except _Stop:
-        return False
-    return True
+    stores = frozenset(
+        node.id
+        for node in ast.walk(expression)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    )
+    return _PrefixNames(frozenset(bound), stores - bound).through(_walk(expression)) is not None
 
 
 def reads_first(expression: ast.expr, names: Sequence[str]) -> bool:
@@ -698,30 +704,24 @@ oldest interpreter a project may run. A method newer than that
 _NUMBERS = (int, float, complex)
 
 
-def _effect_free(step: Step, bound: AbstractSet[str]) -> bool:
+def _effect_free(step: Step, names: _PrefixNames) -> bool:
     """Whether this step, its operands already evaluated, can neither run code nor raise.
 
     An allowlist of Python's evaluation steps; anything it does not name is
     an effect.
     """
     if isinstance(step, _Operation):
-        if step.kind is _Kind.READ:
-            return isinstance(step.operand, ast.Name) and step.operand.id in bound
         return step.kind is _Kind.HASH and _hashes_quietly(step.operand, step.display)
     if isinstance(step, ast.Name):
-        # Loading may raise NameError or UnboundLocalError; deleting may too.
-        # Binding runs nothing.
-        return (
-            step.id in bound if isinstance(step.ctx, ast.Load) else isinstance(step.ctx, ast.Store)
-        )
+        if isinstance(step.ctx, ast.Load):
+            return step.id in names.readable
+        return isinstance(step.ctx, ast.Store) and step.id in names.fresh
     if isinstance(step, (ast.Tuple, ast.List)):
         # Built from evaluated elements; a target list unpacks, which iterates.
         return isinstance(step.ctx, ast.Load)
-    if isinstance(
-        step, (ast.Constant, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda, ast.NamedExpr)
-    ):
+    if isinstance(step, (ast.Constant, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda)):
         # Their elements' hashing, their pieces' formatting, and their
-        # defaults are steps of their own; what remains allocates or binds.
+        # defaults are steps of their own; what remains only allocates.
         return True
     if isinstance(step, ast.Attribute):
         return (
@@ -756,15 +756,6 @@ def _hashes_quietly(element: ast.AST, display: Optional[ast.AST]) -> bool:
     )
     kinds = {isinstance(key.value, bytes) for key in keys if isinstance(key, ast.Constant)}
     return len(kinds) <= 1
-
-
-def _names_bound_by(step: Step) -> FrozenSet[str]:
-    """The names a step binds, which are sure to be bound for every step after it."""
-    if isinstance(step, ast.Name) and isinstance(step.ctx, ast.Store):
-        return frozenset({step.id})
-    if isinstance(step, ast.NamedExpr) and isinstance(step.target, ast.Name):
-        return frozenset({step.target.id})
-    return frozenset()
 
 
 class _ThunkCallRemover(ast.NodeTransformer):
@@ -813,7 +804,8 @@ def _evaluation_prefix(statement: ast.stmt) -> Tuple[List[Step], bool]:
             return steps, True
         if isinstance(statement, ast.AugAssign):
             if isinstance(statement.target, ast.Name):
-                steps.append(_Operation(_Kind.READ, statement.target))
+                # Augmented assignment reads its target before its right operand.
+                steps.append(ast.Name(id=statement.target.id, ctx=ast.Load()))
             else:
                 steps.extend(_target_order(statement.target))
             steps.extend(_expression_order(statement.value))
@@ -1019,7 +1011,7 @@ def _walk_comprehension(
 
 def _walk_named_expr(node: ast.NamedExpr) -> Iterator[Step]:
     yield from _walk(node.value)
-    yield node
+    yield node.target
 
 
 #: Node kinds in evaluation-order terms and the generator that walks each; first match wins.

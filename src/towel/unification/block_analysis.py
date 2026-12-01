@@ -1030,27 +1030,25 @@ class BlockAnalysis(EngineState):
         Each site gives its function, block, analyzer and the names its call
         resolves. A name is passed by value wherever the helper used it only
         if no callee can rebind it meanwhile (``_by_value_names``).
-        A name every site resolves is one the helper reads without
-        failing, when it stands in the sites' one module. Across modules,
-        relaxed mode also reads a builtin without failing; placement later
-        certifies that no participating module or project write binds it.
+        The same per-site proof limits external reads before a moved expression.
         """
-        by_value: List[FrozenSet[str]] = []
+        by_value = tuple(
+            self._by_value_names(function, nodes, analyzer, available)
+            for function, nodes, analyzer, available in sites
+        )
         # The helper of sites in one module stands in that module and reads
         # its names as they do.
         one_module = len({id(analyzer.analyzed_tree) for _, _, analyzer, _ in sites}) == 1
-        certain = frozenset.intersection(*(frozenset(site[3]) for site in sites))
+        certain = frozenset.intersection(*by_value)
         if not one_module:
             # A shared helper retains only builtin spellings; other module
             # names may be absent from its host. Explicit parameterization
             # preserves the builtin lookup at each caller instead.
             certain = certain & BUILTIN_NAMES if not self.parameterize_builtins else frozenset()
-        for function, nodes, analyzer, available in sites:
-            by_value.append(self._by_value_names(function, nodes, analyzer, available))
         return ValuePolicy(
             any_result=not self.strict,
             plain_values=not self.strict,
-            by_value_names=tuple(by_value),
+            by_value_names=by_value,
             renames=tuple(renames),
             certain_names=certain if not self.strict else frozenset(),
         )
