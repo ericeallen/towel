@@ -58,6 +58,7 @@ from tests.test_class_object_annotations import (
     _written_annotations_of_the_class_guard,
     requires_mypy,
 )
+from tests.test_cli_integration import invoke
 from tests.test_program_type_names import _class_and_list_helper_annotations
 from towel.unification.argument_ownership import _supported_runtime
 
@@ -1517,6 +1518,229 @@ def test_an_argument_reads_no_state_a_call_in_the_helper_changes_before_its_read
     assert same
     if bump_before_read:
         assert not _passed_by_value(generated, read)
+
+
+# A running helper can resume the generator that owns or writes a caller's cell.
+_HANDLER_CELL = """\
+def first():
+    n = ValueError
+    changes = ((n := v) for v in (TypeError,))
+    try:
+        next(changes)
+        raise TypeError("sample")
+    except (n, n):
+        print("matched")
+    except Exception:
+        print("missed")
+
+
+def second():
+    other = ValueError
+    changes = iter((17,))
+    try:
+        next(changes)
+        raise TypeError("sample")
+    except other:
+        print("matched")
+    except Exception:
+        print("missed")
+
+
+first()
+second()
+"""
+
+_ENCLOSING_GENERATOR = """\
+def source():
+    n = 5
+
+    def first(advance):
+        print("start")
+        advance()
+        print("after", n)
+        print("end")
+
+    def second(advance):
+        print("start")
+        advance()
+        print("after", n)
+        print("end")
+
+    yield first, second
+    n = 17
+    yield
+    n = 18
+    yield
+
+
+changes = source()
+first, second = next(changes)
+first(lambda: next(changes))
+second(lambda: next(changes))
+"""
+
+
+def _check_cell_reads(
+    tmp_path: Path, files: Dict[str, str], expected: str, strict: bool, *options: str
+) -> None:
+    source, output = tmp_path / "case", tmp_path / "out"
+    source.mkdir()
+    (source / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0"\n')
+    for name, contents in files.items():
+        (source / name).write_text(contents)
+    assert run_script(source / "sample.py") == (0, expected, "")
+    result = invoke(
+        [
+            "dry",
+            str(source),
+            str(output),
+            "--strict" if strict else "--no-strict",
+            "--no-types",
+            "--no-format",
+            "--no-interactive",
+            *options,
+        ]
+    )
+    assert result.status == 0, result.stderr
+    assert run_script(output / "sample.py") == (0, expected, "")
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        pytest.param(_HANDLER_CELL, "matched\nmissed\n", id="walrus-handler"),
+        pytest.param(
+            _ENCLOSING_GENERATOR,
+            "start\nafter 17\nend\nstart\nafter 18\nend\n",
+            id="enclosing-generator",
+        ),
+    ],
+)
+def test_a_resumed_generator_changes_the_cell_before_the_helper_reads_it(
+    tmp_path: Path, source: str, expected: str, strict: bool
+) -> None:
+    _check_cell_reads(tmp_path, {"sample.py": source}, expected, strict)
+
+
+def _cell_reader(name: str, initial: str, updates: str, body: str) -> str:
+    return f"def {name}():\n    n = {initial}\n    updates = {updates}\n{body}\n"
+
+
+def _after_next(read: str) -> str:
+    return f'    print("start")\n    next(updates)\n    print("after", {read})\n    print("end")\n'
+
+
+_WALRUS_UPDATES = "((n := v) for v in (17,))"
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+@pytest.mark.parametrize(
+    "read, initial, updates, first, second",
+    [
+        pytest.param("[n for _ in (0,)]", "5", _WALRUS_UPDATES, "[17]", "[5]", id="comprehension"),
+        pytest.param("(lambda x=n: x)()", "5", _WALRUS_UPDATES, "17", "5", id="lambda-default"),
+        pytest.param(
+            "n()", "lambda: 5", "((n := v) for v in (lambda: 17,))", "17", "5", id="callee"
+        ),
+    ],
+)
+def test_a_nested_expression_reads_the_updated_cell(
+    tmp_path: Path, strict: bool, read: str, initial: str, updates: str, first: str, second: str
+) -> None:
+    body = _after_next(read)
+    program = (
+        _cell_reader("first", initial, updates, body)
+        + _cell_reader("second", initial, "iter((0,))", body)
+        + "first()\nsecond()\n"
+    )
+    expected = f"start\nafter {first}\nend\nstart\nafter {second}\nend\n"
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+def test_a_four_site_helper_cannot_snapshot_a_joining_sites_cell(
+    tmp_path: Path, strict: bool
+) -> None:
+    # Different iterators keep the four initializations out of the shared block.
+    sites = {
+        "second": "iter((0,))",
+        "third": "reversed([2])",
+        "fourth": "enumerate([3])",
+        "first": _WALRUS_UPDATES,
+    }
+    body = _after_next("n")
+    program = "".join(_cell_reader(name, "5", updates, body) for name, updates in sites.items())
+    program += "first()\nsecond()\nthird()\nfourth()\n"
+    expected = "start\nafter 17\nend\n" + "start\nafter 5\nend\n" * 3
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+def test_a_multiline_expression_helper_reads_the_updated_cell(tmp_path: Path, strict: bool) -> None:
+    # Only the expression matches: it is returned in one function and assigned in the other.
+    expression = """(
+        next(updates),
+        n,
+        n + 2,
+        n * 3,
+        n - 7,
+        n // 2,
+    )"""
+    program = (
+        _cell_reader("first", "5", _WALRUS_UPDATES, f"    return {expression}\n")
+        + _cell_reader(
+            "second", "5", "iter((0,))", f"    snapshot = {expression}\n    return snapshot\n"
+        )
+        + "print(first())\nprint(second())\n"
+    )
+    expected = "(17, 17, 19, 51, 10, 8)\n(0, 5, 7, 15, -2, 2)\n"
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+def test_a_cross_module_helper_reads_the_callers_updated_cell(tmp_path: Path, strict: bool) -> None:
+    body = _after_next("n, n + 1, n * 2, n - 3, n // 4")
+    files = {
+        "left.py": _cell_reader("first", "5", _WALRUS_UPDATES, body),
+        "right.py": "from left import first\n\n" + _cell_reader("second", "5", "iter((0,))", body),
+        "sample.py": "from right import first, second\n\nfirst()\nsecond()\n",
+    }
+    expected = "start\nafter 17 18 34 14 4\nend\nstart\nafter 5 6 10 2 1\nend\n"
+    _check_cell_reads(
+        tmp_path, files, expected, strict, "--cross-module", "--parameterize-builtins"
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
+def test_a_pair_reads_the_global_exception_tuple_after_the_callback(
+    tmp_path: Path, strict: bool
+) -> None:
+    program = """\
+G = ValueError
+
+
+def bump():
+    global G
+    G = TypeError
+
+"""
+    for name, handler in (("first", "(G, G)"), ("second", "other")):
+        program += f"""
+def {name}(other):
+    print("start", G)
+    bump()
+    try:
+        raise TypeError("sample")
+    except {handler}:
+        print("matched")
+    except Exception:
+        print("missed")
+
+"""
+    program += "first(ValueError)\nsecond(ValueError)\n"
+    expected = "start <class 'ValueError'>\nmatched\nstart <class 'TypeError'>\nmissed\n"
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
 
 
 # -- Relaxed companions of tests that pin strict mode's late lookups -------------
