@@ -111,6 +111,7 @@ from typing import Dict
 
 import pytest
 
+from tests.audit_defects import HOISTED_MODULE_DATA
 from tests.compiler_golden_profiles import lifetime_refusal_profile
 from tests.hostile_execution import (
     ISOLATED_ENV,
@@ -196,6 +197,8 @@ HISTORICAL_EXTRACTIONS = {
     # Round-4 audit P2-02: a star import whose provider's __all__ cannot bind
     # staticmethod or property left both unknown.
     "r9dc_star_import_that_cannot_bind_a_decorator",
+    # 2.0.2 grammar fuzz: strict mode shares f2 and f3, and leaves f1 alone.
+    "xfrelease202_grammar_t142297259477601862862119554523423695720_typed",
 }
 
 # Historical packages whose existing imports do not prove the candidate host
@@ -342,6 +345,7 @@ UNCERTIFIED_OWNERSHIP_REFUSALS = frozenset(
         "xf7fz_extra_typed_thunk_lambda_default_pyright",
         "xf7fz_misc_typed_for_prebound_mypy",
         "xf7t_import_order_is_registration_order",
+        "xfrelease202_grammar_t142297259477601862862119554523423695720_typed",
     }
 )
 UNCERTIFIED_EXPLICIT_OWNERSHIP_REFUSALS = frozenset(
@@ -392,6 +396,9 @@ TYPED = frozenset(
         "xf7fz_extra_typed_binder_message_pyright",
         "xf7fz_extra_typed_read_before_bind_mypy",
         "xf7fz_extra_typed_read_before_bind_pyright",
+        # 2.0.2 grammar fuzz: a third site's argument reads module data that a
+        # call in the helper body changes before the block read it.
+        "xfrelease202_grammar_t142297259477601862862119554523423695720_typed",
     }
 )
 """Packages run with the checker their ``pyproject.toml`` configures."""
@@ -406,6 +413,11 @@ default-mode refusal, and the inline-snapshot fixture, whose defect the audit fo
 KNOWN_DEFECTS: Dict[str, str] = {}
 """Packages whose defect is reported and not yet fixed, each with its reason from
 ``tests/audit_defects.py``. None is open: every round-3 P1 package passes."""
+
+RELAXED_KNOWN_DEFECTS: Dict[str, str] = {
+    "xfrelease202_grammar_t142297259477601862862119554523423695720_typed": HOISTED_MODULE_DATA,
+}
+"""Packages whose defect only relaxed mode shows, reported and not yet fixed, as ``KNOWN_DEFECTS``."""
 
 
 def _python_files(root: Path) -> dict[str, bytes]:
@@ -626,8 +638,13 @@ def _assert_only_the_recompiled_function_changed(
 
 @pytest.mark.parametrize(
     "case",
-    sorted(
-        path.name for path in CASES.iterdir() if path.is_dir() and path.name not in REFLECTION_CASES
+    with_known_defects(
+        sorted(
+            path.name
+            for path in CASES.iterdir()
+            if path.is_dir() and path.name not in REFLECTION_CASES
+        ),
+        RELAXED_KNOWN_DEFECTS,
     ),
 )
 def test_relaxed_directory_refactoring_preserves_program_output(

@@ -34,12 +34,13 @@ import contextlib
 import io
 import re
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Tuple
 from unittest.mock import call, patch
 
 import pytest
 
 from towel.api import UnificationRefactorEngine
+from tests.audit_defects import HOISTED_MODULE_DATA
 from towel.unification.semantic_safety import _stable_names_bound_for, stable_module_names
 from towel.unification.thunk_inlining import _evaluated_at_most_once
 from tests.test_builtins_across_modules import (
@@ -1410,6 +1411,124 @@ def test_a_parameter_has_one_kind_for_all_its_sites(tmp_path: Path) -> None:
     generated, same = refactored(tmp_path, ONE_KIND_FOR_ALL_SITES)
     assert 'lambda: "Point"' in generated and "lambda: shape.kind" in generated
     assert same
+
+
+# -- State a call in the helper changes before the block reads it ----------------
+
+_CHANGED_STATE: Dict[str, Tuple[str, str, str]] = {
+    # kind: (what defines the state and ``bump``, the read of it, the driver's ``o``)
+    "global": ("G = 5\n\n\ndef bump(o):\n    global G\n    G += 1\n\n\n", "G", "None"),
+    "attribute": (
+        "class Box:\n    def __init__(self):\n        self.v = 5\n\n\n"
+        "def bump(o):\n    o.v += 1\n\n\n",
+        "o.v",
+        "Box()",
+    ),
+    "subscript": ("def bump(o):\n    o['v'] += 1\n\n\n", "o['v']", "{'v': 5}"),
+}
+
+
+def _state_read_at_a_third_site(kind: str, bump_before_read: bool) -> Tuple[str, str]:
+    """A program whose ``first`` reads state where ``second`` and ``third`` read a local; and that read.
+
+    ``second`` and ``third`` differ only in their locals' names, so their
+    tails share a helper whose parameter each passes by value, and ``first``
+    joins it as a third site, as in the 2.0.2 fuzz seed of
+    ``HOISTED_MODULE_DATA``. ``bump`` changes the state; with
+    ``bump_before_read`` the helper calls it before ``first``'s block reads
+    the state, so an argument evaluated at the call would see the old value.
+    """
+    indent = "        " if kind == "nonlocal" else "    "
+    if kind == "nonlocal":
+        prelude, read, driven = (
+            "def outer():\n    n = 5\n\n    def bump(o):\n        nonlocal n\n        n += 1\n\n",
+            "n",
+            "None",
+        )
+    else:
+        prelude, read, driven = _CHANGED_STATE[kind]
+
+    def site(name: str, local: str, value: str, read_here: str) -> str:
+        steps = ["bump(o)", f'c["j"] = {read_here}']
+        if not bump_before_read:
+            steps.reverse()
+        lines = [
+            f"def {name}(c, a, o):",
+            f"    {local} = a {value}",
+            f'    print("start", a, {read})',
+            *(f"    {step}" for step in steps),
+            "    return a",
+        ]
+        return "".join(f"{indent[4:]}{line}\n" for line in lines) + (
+            "\n" if kind == "nonlocal" else "\n\n"
+        )
+
+    driver = "".join(
+        f"{indent[4:]}{line}\n"
+        for line in (
+            "for f in (first, second, third):",
+            "    d = {}",
+            f"    o = {driven}",
+            "    print(f(d, 3, o), d)",
+        )
+    )
+    program = (
+        prelude
+        + site("first", "w", "- 1", read)
+        + site("second", "w", "* 2", "w")
+        + site("third", "u", "* 2", "u")
+        + driver
+    )
+    return (program + "\n\nouter()\n" if kind == "nonlocal" else program), read
+
+
+def _passed_by_value(generated: str, read: str) -> bool:
+    """Whether a helper call in ``generated`` passes ``read`` itself as an argument."""
+    return any(
+        ast.unparse(argument) == read
+        for call in helper_calls(generated)
+        for argument in ast.parse(call, mode="eval").body.args  # type: ignore[attr-defined]
+    )
+
+
+_HOISTED_MODULE_DATA = pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason=HOISTED_MODULE_DATA
+)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("bump_before_read", [True, False], ids=["call-before-read", "no-call"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param("global", id="global"),
+        pytest.param("nonlocal", id="nonlocal"),
+        pytest.param("attribute", id="attribute"),
+        pytest.param("subscript", id="subscript"),
+    ],
+)
+def test_an_argument_reads_no_state_a_call_in_the_helper_changes_before_its_read(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    kind: str,
+    bump_before_read: bool,
+    strict: bool,
+) -> None:
+    """An argument evaluated at the call must not read what the helper changes before the block read it.
+
+    Relaxed mode assumes that a module's functions, classes and imports keep
+    their bindings, not its data; strict mode assumes nothing. So in both
+    modes a read of module data, an enclosing function's variable, an
+    attribute or an item that ``bump()`` changes first stays where the block
+    had it, or the site is declined. Each program must behave as before.
+    """
+    if kind == "global" and bump_before_read:
+        request.applymarker(_HOISTED_MODULE_DATA)
+    source, read = _state_read_at_a_third_site(kind, bump_before_read)
+    generated, same = refactored(tmp_path, source, strict=strict)
+    assert same
+    if bump_before_read:
+        assert not _passed_by_value(generated, read)
 
 
 # -- Relaxed companions of tests that pin strict mode's late lookups -------------
