@@ -1602,7 +1602,7 @@ def _run_isolated(script: Path) -> tuple[int, str, str]:
     return result.returncode, result.stdout, result.stderr
 
 
-def _assert_deferred_sites(output: Path, reads: dict[str, str]) -> None:
+def _assert_deferred_sites(output: Path, reads: dict[str, str], use: str) -> None:
     functions = {
         node.name: node
         for file in output.rglob("*.py")
@@ -1626,13 +1626,7 @@ def _assert_deferred_sites(output: Path, reads: dict[str, str]) -> None:
             for param, arg in zip(helper.args.args, call.args)
             if isinstance(arg, ast.Lambda) and ast.unparse(arg.body) == read
         )
-        assert any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == parameter
-            and not node.args
-            for node in ast.walk(helper)
-        ), ast.unparse(helper)
+        assert use.format(thunk=parameter) in ast.unparse(helper), ast.unparse(helper)
     assert len(shared) == 1
 
 
@@ -1643,6 +1637,7 @@ def _check_cell_reads(
     strict: bool,
     *options: str,
     reads: dict[str, str] | None = None,
+    use: str = "'after', {thunk}()",
 ) -> None:
     source, output = tmp_path / "case", tmp_path / "out"
     source.mkdir()
@@ -1668,7 +1663,7 @@ def _check_cell_reads(
         # The nested nonlocal fixture is declined by the placement check.
         assert not helper_calls((output / "sample.py").read_text())
     else:
-        _assert_deferred_sites(output, reads or {"first": "n", "second": "n"})
+        _assert_deferred_sites(output, reads or {"first": "n", "second": "n"}, use)
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -1687,7 +1682,8 @@ def test_a_resumed_generator_changes_the_cell_before_the_helper_reads_it(
     tmp_path: Path, source: str, expected: str, strict: bool
 ) -> None:
     reads = {"first": "(n, n)", "second": "other"} if source == _HANDLER_CELL else None
-    _check_cell_reads(tmp_path, {"sample.py": source}, expected, strict, reads=reads)
+    use = "except {thunk}():" if source == _HANDLER_CELL else "'after', {thunk}()"
+    _check_cell_reads(tmp_path, {"sample.py": source}, expected, strict, reads=reads, use=use)
 
 
 def _cell_reader(name: str, initial: str, updates: str, body: str) -> str:
@@ -1722,7 +1718,8 @@ def test_a_nested_expression_reads_the_updated_cell(
         + "first()\nsecond()\n"
     )
     expected = f"start\nafter {first}\nend\nstart\nafter {second}\nend\n"
-    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+    use = re.sub(r"\bn\b", "{thunk}()", read)
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict, use=use)
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -1764,7 +1761,9 @@ def test_a_multiline_expression_helper_reads_the_updated_cell(tmp_path: Path, st
         + "print(first())\nprint(second())\n"
     )
     expected = "(17, 17, 19, 51, 10, 8)\n(0, 5, 7, 15, -2, 2)\n"
-    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict)
+    _check_cell_reads(
+        tmp_path, {"sample.py": program}, expected, strict, use="next(updates), {thunk}(),"
+    )
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
@@ -1815,6 +1814,7 @@ def {name}(other):
         expected,
         strict,
         reads={"first": "(G, G)", "second": "other"},
+        use="except {thunk}():",
     )
 
 
@@ -2001,18 +2001,20 @@ except TypeError:
 
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
 @pytest.mark.parametrize(
-    "program, expected, reads",
+    "program, expected, reads, use",
     [
         pytest.param(
             _GLOBAL_STORE,
             "record 7\nend\ndone\nrecord 5\nend\ndone\n",
             {"first": "C.value", "second": "get_x()"},
+            "record({thunk}())",
             id="global-write",
         ),
         pytest.param(
             _DATA_READ,
             "record 1 7\nend\ndone\nrecord 1 10\nend\ndone\n",
             {"first": "C.value", "second": "bump()"},
+            "record(x, {thunk}())",
             id="module-read",
         ),
         pytest.param(
@@ -2021,30 +2023,35 @@ except TypeError:
             ),
             "record 1 7\nend\ndone\nrecord 1 10\nend\ndone\n",
             {"first": "C.value", "second": "bump()"},
+            "record(x, {thunk}())",
             id="late-module-read-control",
         ),
         pytest.param(
             _BUILTIN_READ,
             "record 7 7\nend\ndone\nrecord 7 10\nend\ndone\n",
             {"first": "C.value", "second": "bump()"},
+            "record(x, {thunk}())",
             id="builtin-read",
         ),
         pytest.param(
             _PRIVATE_GLOBAL,
             "start <class '__main__._Mutator__Error'>\nmatched\nstart <class 'TypeError'>\nmissed\n",
             {"first": "(_Mutator__Error, _Mutator__Error)", "second": "other"},
+            "except {thunk}():",
             id="private-global",
         ),
         pytest.param(
             _RAISING_ARGUMENT,
             "-3\nend\ndone\ncaught 5\n",
             {"first": "~2", "second": "~1.5"},
+            "v = {thunk}()",
             id="exception-order",
         ),
         pytest.param(
             _GLOBAL_STORE.replace("    X = 5", "    if (X := 5) is None:\n        pass"),
             "record 7\nend\ndone\nrecord 5\nend\ndone\n",
             {"first": "C.value", "second": "get_x()"},
+            "record({thunk}())",
             id="walrus-write",
         ),
         pytest.param(
@@ -2053,14 +2060,15 @@ except TypeError:
             + "\nouter()\n",
             "record 7\nend\ndone\nrecord 5\nend\ndone\n",
             {},
+            "",
             id="nonlocal-write",
         ),
     ],
 )
 def test_a_shared_helper_preserves_argument_effect_order(
-    tmp_path: Path, strict: bool, program: str, expected: str, reads: dict[str, str]
+    tmp_path: Path, strict: bool, program: str, expected: str, reads: dict[str, str], use: str
 ) -> None:
-    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict, reads=reads)
+    _check_cell_reads(tmp_path, {"sample.py": program}, expected, strict, reads=reads, use=use)
 
 
 # -- Relaxed companions of tests that pin strict mode's late lookups -------------
