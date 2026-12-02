@@ -21,7 +21,8 @@ import ast
 import pytest
 
 from tests.test_helpers import function_def
-from towel.unification.thunk_inlining import ValuePolicy, inline_leading_thunks
+from towel.unification.semantic_safety import is_eagerly_evaluable
+from towel.unification.thunk_inlining import ValuePolicy, _constant_display, inline_leading_thunks
 from towel.unification.substitution import Substitution
 
 
@@ -168,6 +169,36 @@ def test_missing_result_proof_stays_deferred() -> None:
     substitution, order = _substitution("__param_0")
     substitution.param_expressions["__param_0"] = []
     assert inline_leading_thunks(helper, substitution, order) == set()
+
+
+@pytest.mark.parametrize(
+    "literal, quiet_operators",
+    [
+        ("2", {"+", "-", "~", "not"}),
+        ("1.5", {"+", "-", "not"}),
+        ("2j", {"+", "-", "not"}),
+        ("True", {"not"}),
+        ("None", {"not"}),
+        ("...", {"not"}),
+        ("'a'", {"not"}),
+        ("b'a'", {"not"}),
+    ],
+)
+def test_unary_literals_have_one_rule_for_moving_evaluation(
+    literal: str, quiet_operators: set[str]
+) -> None:
+    for operator in ("+", "-", "~", "not"):
+        source = f"{operator} {literal}"
+        expression = ast.parse(source, mode="eval").body
+        quiet = operator in quiet_operators
+        assert is_eagerly_evaluable(expression, frozenset()) == quiet, source
+        assert _constant_display(ast.List(elts=[expression], ctx=ast.Load())) == quiet, source
+        moved, _ = _inline(f"def h(p):\n    x = {source}\n    return p()\n", "p")
+        assert bool(moved) == quiet, source
+        substitution, order = _substitution("p")
+        substitution.param_expressions["p"] = [(0, expression)]
+        helper = function_def("def h(p): return p()")
+        assert bool(inline_leading_thunks(helper, substitution, order)) == quiet, source
 
 
 @pytest.mark.parametrize(

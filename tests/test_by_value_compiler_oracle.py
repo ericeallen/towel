@@ -21,7 +21,7 @@ from types import CodeType
 import pytest
 
 from towel.api import UnificationRefactorEngine
-from towel.unification.scope_analyzer import ScopeAnalyzer
+from towel.unification.scope_analyzer import FunctionSymbols, ScopeAnalyzer
 
 _CAPTURE = (
     "read = lambda: {name}",
@@ -32,6 +32,37 @@ _CAPTURE = (
     "read = lambda: (lambda: {name})",
     "pass",
 )
+
+
+def test_only_module_reads_at_every_site_are_certain_in_the_helper() -> None:
+    source = """\
+def stable(): pass
+def shadowed(): pass
+def first(local): return stable, shadowed, local
+def second(local, shadowed): return stable, shadowed, local
+"""
+    module = ast.parse(source)
+    analyzer = ScopeAnalyzer()
+    analyzer.analyze(module, source=source)
+    available = {"stable", "shadowed", "local"}
+    sites = [
+        (function, function.body, analyzer, available)
+        for function in module.body[-2:]
+        if isinstance(function, ast.FunctionDef)
+    ]
+    policy = UnificationRefactorEngine(strict=False)._value_policy(sites, ({}, {}))
+    assert policy.by_value_names == (available, available)
+    assert policy.certain_names == {"stable"}
+
+
+def test_an_ast_without_its_source_supplies_no_compiler_evidence() -> None:
+    source = "def read(value): return value\n"
+    module = ast.parse(source)
+    analyzer = ScopeAnalyzer()
+    analyzer.analyze(module, source=source)
+    assert analyzer.function_symbols(("read", 1)).plain_locals == {"value"}
+    analyzer.analyze(module)
+    assert analyzer.function_symbols(("read", 1)) == FunctionSymbols()
 
 
 @pytest.mark.parametrize("with_source", [True, False], ids=["source", "tree"])

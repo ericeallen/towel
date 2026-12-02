@@ -1623,7 +1623,7 @@ def _assert_deferred_sites(output: Path, reads: dict[str, str], use: str) -> Non
         helper = functions[call.func.id]
         (parameter,) = (
             param.arg
-            for param, arg in zip(helper.args.args, call.args)
+            for param, arg in zip((*helper.args.posonlyargs, *helper.args.args), call.args)
             if isinstance(arg, ast.Lambda) and ast.unparse(arg.body) == read
         )
         assert use.format(thunk=parameter) in ast.unparse(helper), ast.unparse(helper)
@@ -1641,7 +1641,9 @@ def _check_cell_reads(
 ) -> None:
     source, output = tmp_path / "case", tmp_path / "out"
     source.mkdir()
-    (source / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0"\n')
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nversion = "0"\nrequires-python = ">=3.11"\n'
+    )
     for name, contents in files.items():
         (source / name).write_text(contents)
     assert _run_isolated(source / "sample.py") == (0, expected, "")
@@ -1660,8 +1662,7 @@ def _check_cell_reads(
     assert result.status == 0, result.stderr
     assert _run_isolated(output / "sample.py") == (0, expected, "")
     if reads == {}:
-        # The nested nonlocal fixture is declined by the placement check.
-        assert not helper_calls((output / "sample.py").read_text())
+        assert (output / "sample.py").read_text() == files["sample.py"]
     else:
         _assert_deferred_sites(output, reads or {"first": "n", "second": "n"}, use)
 
@@ -1999,6 +2000,60 @@ except TypeError:
 """
 
 
+_BY_VALUE_AFTER_STORE = """\
+X = 0
+
+
+def first(x, flag):
+    global X
+    print("first")
+    X = 5
+    if flag:
+        print("v", x)
+    print("end")
+    print("done")
+
+
+def second(x, flag):
+    global X
+    print("second", x, flag)
+    X = 5
+    if flag:
+        print("v", ~1.5)
+    print("end")
+    print("done")
+
+
+first(3, True)
+X = 0
+try:
+    second(3, True)
+except TypeError:
+    print("caught", X)
+"""
+
+_BY_VALUE_UNTAKEN_BRANCH = """\
+def first(x, flag):
+    print("first")
+    if flag:
+        print("v", x)
+    print("end")
+    print("done")
+
+
+def second(x, flag):
+    print("second", x, flag)
+    if flag:
+        print("v", -"a")
+    print("end")
+    print("done")
+
+
+first(3, True)
+second(3, False)
+"""
+
+
 @pytest.mark.parametrize("strict", [False, True], ids=["relaxed", "strict"])
 @pytest.mark.parametrize(
     "program, expected, reads, use",
@@ -2046,6 +2101,20 @@ except TypeError:
             {"first": "~2", "second": "~1.5"},
             "v = {thunk}()",
             id="exception-order",
+        ),
+        pytest.param(
+            _BY_VALUE_AFTER_STORE,
+            "first\nv 3\nend\ndone\nsecond 3 True\ncaught 5\n",
+            {"first": "x", "second": "~1.5"},
+            "print('v', {thunk}())",
+            id="by-value-after-store",
+        ),
+        pytest.param(
+            _BY_VALUE_UNTAKEN_BRANCH,
+            "first\nv 3\nend\ndone\nsecond 3 False\nend\ndone\n",
+            {},
+            "",
+            id="by-value-untaken-branch",
         ),
         pytest.param(
             _GLOBAL_STORE.replace("    X = 5", "    if (X := 5) is None:\n        pass"),
