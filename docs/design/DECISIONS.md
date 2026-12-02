@@ -2178,11 +2178,14 @@ and strict mode withdraws both.
 **Passed by value, in relaxed mode.** A differing expression is passed as
 itself when one of these holds for it at every call site.
 
-1. *It gives the same value wherever it is evaluated, and cannot fail.* A
+1. *It gives the same value wherever it is evaluated, and cannot fail or warn.* A
    constant, a definitely bound frame-private local, a stable module function,
-   class or import (the third assumption), or a tuple of those. An enclosing
-   binding or a local captured in a closure can change before its original
-   use. An ordinary builtin can change too.
+   class or import (the third assumption), or a tuple of eligible values.
+   Unary `not` qualifies on any literal constant, unary `+` and `-` on
+   `int`, `float` and `complex` literals, and `~` on `int` literals.
+   These numeric types are exact. A boolean qualifies only for `not`,
+   since `~True` can warn. An enclosing binding or a local captured in a
+   closure can change before its original use. An ordinary builtin can change too.
    A module-level name qualifies when the module's own code agrees with the
    assumption: every statement binding it is a `def`, a `class` or an import,
    one of them stands at the top level outside any branch or `try`, nothing

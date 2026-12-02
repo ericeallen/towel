@@ -54,6 +54,10 @@ release numbers; see the
   expressions and nonlocal stores. Relaxed mode still passes stable module
   functions, classes and imports by value and now recognizes class-private
   global declarations that can change such a binding.
+- Choosing a unary expression as a by-value argument could move `~1.5`
+  before a global store, or evaluate `-"a"` in a branch the program never
+  took. Both modes now check the operator and its operand before moving it
+  across a store or out of a branch.
 
 ### Validation
 

@@ -30,14 +30,14 @@ from __future__ import annotations
 import ast
 import random
 import warnings
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Set, Tuple
 
 import pytest
 
 from tests.test_thunk_inlining import _inline
-from towel.unification.thunk_inlining import _LITERAL_METHODS, effect_free
+from towel.unification.thunk_inlining import _LITERAL_METHODS
 
-BOUND = frozenset({"x", "y", "f", "o", "xs", "m"})
+BOUND = ("x", "y", "f", "o", "xs", "m")
 """Names sure to be bound where the table's expressions are evaluated: the helper's parameters."""
 
 
@@ -99,14 +99,14 @@ EFFECT_FREE_TABLE: List[Tuple[str, bool]] = [
     # BinOp
     ("x + 1", False),
     ("1 + 2", False),
-    # UnaryOp: a negative number is one literal; any other operator runs code or may raise
+    # Unary operators on literals can raise or warn, depending on the operand type.
     ("-1", True),
     ("+1.5", True),
     ("-1j", True),
     ("-True", False),
     ("-x", False),
     ("not x", False),
-    ("~1", False),
+    ("~1", True),
     ("-'a'", False),
     # BoolOp, IfExp, Compare: truth tests and comparisons run __bool__ and __lt__
     ("x and y", False),
@@ -140,11 +140,17 @@ if hasattr(ast, "TemplateStr"):
     EFFECT_FREE_TABLE += [("t'abc'", False), ("t'{x}'", False), ("t'{f()!r:>{y}}'", False)]
 
 
+def _can_inline_after(source: str, *parameters: str) -> bool:
+    signature = ", ".join(("thunk", *parameters))
+    moved, _ = _inline(f"def h({signature}):\n    {source}\n    return thunk()\n", "thunk")
+    return bool(moved)
+
+
 @pytest.mark.parametrize(
     "source, verdict", EFFECT_FREE_TABLE, ids=[s for s, _ in EFFECT_FREE_TABLE]
 )
 def test_each_expression_form_has_its_verdict(source: str, verdict: bool) -> None:
-    assert effect_free(ast.parse(source, mode="eval").body, BOUND) is verdict
+    assert _can_inline_after(source, *BOUND) is verdict
 
 
 def test_the_table_covers_every_expression_form() -> None:
@@ -302,6 +308,8 @@ class _ExpressionWriter:
             lambda: f"{e()}(**{e()})",
             lambda: f"({e()} + {e()})",
             lambda: f"(-{e()})",
+            lambda: f"(+{e()})",
+            lambda: f"(~{e()})",
             lambda: f"(not {e()})",
             lambda: f"({e()} and {e()})",
             lambda: f"({e()} if {e()} else {e()})",
@@ -325,14 +333,16 @@ def _evaluate(source: str) -> Tuple[List[str], str]:
     CALLED.clear()
     raised = ""
     try:
-        probe(Tracer(), Tracer())
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            probe(Tracer(), Tracer())
     except Exception as error:
         raised = f"{type(error).__name__}: {error}"
     return list(CALLED), raised
 
 
-def _parsed(source: str) -> Optional[ast.expr]:
-    """``source`` parsed, or None where it is not valid in a function on this Python.
+def _valid_in_function(source: str) -> bool:
+    """Whether this Python accepts ``source`` as an expression in a function.
 
     The writer does not track the rules an assignment expression or an
     f-string's quotes must follow; the compiler does.
@@ -343,8 +353,8 @@ def _parsed(source: str) -> Optional[ast.expr]:
             warnings.simplefilter("ignore", SyntaxWarning)
             compile(f"def probe(p, q):\n    return {source}\n", "<probe>", "exec")
     except SyntaxError:
-        return None
-    return ast.parse(source, mode="eval").body
+        return False
+    return True
 
 
 def test_what_is_judged_effect_free_calls_nothing_and_raises_nothing() -> None:
@@ -353,8 +363,7 @@ def test_what_is_judged_effect_free_calls_nothing_and_raises_nothing() -> None:
     judged_free: Set[str] = set()
     for _ in range(10000):
         source = writer.expression(3)
-        expression = _parsed(source)
-        if expression is None or not effect_free(expression, {"p", "q"}):
+        if not _valid_in_function(source) or not _can_inline_after(source, "p", "q"):
             continue
         called, raised = _evaluate(source)
         assert not called and not raised, f"{source!r} called {called} and raised {raised!r}"

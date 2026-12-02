@@ -31,7 +31,7 @@ the thunk can neither run code nor raise, since either would then happen
 after the thunk's effects instead of before them. That is decided step by
 step, in CPython's evaluation order, by an allowlist (``_effect_free``):
 building a tuple, list, set or dict display, a lambda without defaults or
-with effect-free ones, an f-string's joining, a constant, a negative number,
+with effect-free ones, an f-string's joining, a constant, a quiet unary literal,
 initializing a private local, looking up a method of a string or bytes literal
 (``''.join``), and reading a name that is sure to be bound, which is a
 parameter of the helper or a name its prefix has already bound. Every other
@@ -81,7 +81,7 @@ from typing import (
 
 from .compiler_literals import immutable_literal_value
 from .lexical_scopes import nested_scope_names
-from .semantic_safety import is_eagerly_evaluable
+from .semantic_safety import is_eagerly_evaluable, is_quiet_unary_literal
 from .statement_facts import loaded_names
 from .substitution import Substitution
 
@@ -388,9 +388,11 @@ def _constant_display(expression: ast.expr) -> bool:
 def _constant_element(expression: ast.expr) -> bool:
     if isinstance(expression, ast.Tuple):
         return all(_constant_element(element) for element in expression.elts)
-    if isinstance(expression, ast.UnaryOp):
-        return is_eagerly_evaluable(expression, frozenset())
-    return isinstance(expression, ast.Constant) or _constant_display(expression)
+    return (
+        isinstance(expression, ast.Constant)
+        or is_quiet_unary_literal(expression)
+        or _constant_display(expression)
+    )
 
 
 @dataclass(frozen=True)
@@ -570,31 +572,9 @@ def _immutable_thunk_results(substitution: Substitution, name: str) -> bool:
     """
     expressions = substitution.param_expressions.get(name, ())
     return bool(expressions) and all(
-        immutable_literal_value(expression)
-        or (
-            isinstance(expression, ast.UnaryOp)
-            and isinstance(expression.op, (ast.UAdd, ast.USub, ast.Invert))
-            and isinstance(expression.operand, ast.Constant)
-            and type(expression.operand.value) in (bool, int, float, complex)
-        )
+        immutable_literal_value(expression) or is_quiet_unary_literal(expression)
         for _, expression in expressions
     )
-
-
-def effect_free(expression: ast.expr, bound: AbstractSet[str] = frozenset()) -> bool:
-    """Whether evaluating ``expression`` can neither run code nor raise.
-
-    ``bound`` holds the names sure to be bound where it is evaluated. An
-    expression that evaluates part of itself conditionally or repeatedly (a
-    boolean operator, a conditional expression, a chained comparison, a
-    comprehension) is not judged effect-free.
-    """
-    stores = frozenset(
-        node.id
-        for node in ast.walk(expression)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    )
-    return _PrefixNames(frozenset(bound), stores - bound).through(_walk(expression)) is not None
 
 
 def reads_first(expression: ast.expr, names: Sequence[str]) -> bool:
@@ -701,8 +681,6 @@ oldest interpreter a project may run. A method newer than that
 (``removeprefix``) could raise ``AttributeError`` on it, and is not listed.
 """
 
-_NUMBERS = (int, float, complex)
-
 
 def _effect_free(step: Step, names: _PrefixNames) -> bool:
     """Whether this step, its operands already evaluated, can neither run code nor raise.
@@ -729,14 +707,7 @@ def _effect_free(step: Step, names: _PrefixNames) -> bool:
             and isinstance(step.value, ast.Constant)
             and step.attr in _LITERAL_METHODS.get(type(step.value.value), frozenset())
         )
-    if isinstance(step, ast.UnaryOp):
-        # A negative number is written as one: ``-1``.
-        return (
-            isinstance(step.op, (ast.USub, ast.UAdd))
-            and isinstance(step.operand, ast.Constant)
-            and type(step.operand.value) in _NUMBERS
-        )
-    return False
+    return is_quiet_unary_literal(step)
 
 
 def _hashes_quietly(element: ast.AST, display: Optional[ast.AST]) -> bool:

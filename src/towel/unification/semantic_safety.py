@@ -1152,15 +1152,27 @@ def _binds(
     return all(stored[argument.arg] in filled for argument in [*required, *required_keywords])
 
 
+def is_quiet_unary_literal(expression: ast.AST) -> bool:
+    """Whether this unary operation on a Python literal can neither raise nor warn."""
+    if not isinstance(expression, ast.UnaryOp) or not isinstance(expression.operand, ast.Constant):
+        return False
+    if isinstance(expression.op, ast.Not):
+        return True
+    kind = type(expression.operand.value)
+    if isinstance(expression.op, (ast.UAdd, ast.USub)):
+        return kind in (int, float, complex)
+    # The exact type matters because inverting a bool can emit a deprecation warning.
+    return isinstance(expression.op, ast.Invert) and kind is int
+
+
 def is_eagerly_evaluable(expression: ast.AST, available: AbstractSet[str]) -> bool:
     """Whether hoisting this expression to the call site is unobservable.
 
     A parameter argument runs once, before the block, even when the block would
     have evaluated it later, repeatedly, conditionally, or not at all. Only
     expressions with no effects, no failure modes, and no fresh identity may
-    move that way: literals, names the call site can resolve (``available``:
-    a builtin, a module-level binding, a name bound on every path before the
-    block, or a binding of an enclosing function), and tuples of those. A
+    move that way. These include literals, quiet unary operations on constants,
+    names the caller has proved stable and bound, and tuples of those. A
     name the site cannot resolve raises NameError when hoisted out of a
     branch the block would not have taken. Attribute access can run a
     property, subscripts and operators can call arbitrary methods, calls are
@@ -1175,9 +1187,7 @@ def is_eagerly_evaluable(expression: ast.AST, available: AbstractSet[str]) -> bo
     # time they run; hoisting one out of a loop would alias every iteration.
     if isinstance(expression, ast.Tuple):
         return all(is_eagerly_evaluable(element, available) for element in expression.elts)
-    if isinstance(expression, ast.UnaryOp) and isinstance(expression.operand, ast.Constant):
-        return isinstance(expression.op, (ast.USub, ast.UAdd, ast.Invert, ast.Not))
-    return False
+    return is_quiet_unary_literal(expression)
 
 
 def bound_where_block_stands(function: FunctionNode, block: Sequence[ast.stmt]) -> Set[str]:

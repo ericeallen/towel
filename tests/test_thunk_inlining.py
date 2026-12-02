@@ -271,4 +271,5 @@ def test_replacing_a_value_or_writing_shared_state_ends_the_prefix(prefix: str) 
     helper = function_def(f"def h(p, x):\n    {prefix}\n    return p()\n")
     substitution, order = _substitution("p")
     substitution.param_expressions["p"] = [(0, ast.parse("~1.5", mode="eval").body)]
-    assert not inline_leading_thunks(helper, substitution, order, ValuePolicy(plain_values=True))
+    policy = ValuePolicy(any_result=True, plain_values=True)
+    assert not inline_leading_thunks(helper, substitution, order, policy)
