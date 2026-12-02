@@ -79,11 +79,13 @@ describe belong to that version.
   such a block. A
   proposal whose unification, substitution, or renaming disagree is rejected
   before it is offered. (`src/towel/unification/instantiation.py`)
-- **Argument evaluation.** Only names, literals, a unary operator on a
-  literal (`-1`, `not True`), and tuples of those are passed eagerly. Every
-  other differing expression is passed as a
-  zero-argument thunk and evaluated inside the helper at the original
-  position, so it runs as often, as late, and as conditionally as before.
+- **Argument evaluation.** Towel can pass a stable, bound name or a literal
+  eagerly. A unary operation on a literal also qualifies when Towel can prove
+  it cannot raise or warn. A tuple qualifies when all its elements qualify.
+  See [rule 1 for the allowed operators and operand types](DECISIONS.md#2026-11-14-relaxed-mode-passes-arguments-by-value).
+  Every other differing expression is passed as a zero-argument thunk and
+  evaluated inside the helper at the original position, so it runs as often,
+  as late, and as conditionally as before.
   Expressions that read names bound inside the block are lambda-lifted with
   those names as arguments.
   A thunk the helper evaluates first, exactly once, and before any other
@@ -98,7 +100,8 @@ describe belong to that version.
   the helper evaluates before it must neither run code nor raise: reading a
   parameter or a name the helper has already bound, building a tuple, list,
   set or dict of constants and such names, creating a lambda whose defaults
-  are such, a constant, a negative number. A global or builtin read, a set or
+  are such, or evaluating a constant or a unary operation allowed by the same
+  rule, such as `~2` or `not True`. A global or builtin read, a set or
   dict inserting anything but a constant, `*` and `**`, and unpacking a
   target list are effects, so a thunk after them stays a thunk.
 - **Literal occurrences and identity.** Constant differences are tracked by
