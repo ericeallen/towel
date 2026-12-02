@@ -2282,9 +2282,8 @@ def outside():
 """)
     function = next(f for f in analyzed_functions([str(path)]) if f.node.name == "measured")
     engine = UnificationRefactorEngine(strict=strict)
-    assert engine._by_value_names(
-        function.node, function.node.body, function.scope_analyzer, {"plain", "cell", "free"}
-    ) == {"plain"}
+    site = (function.node, function.node.body, function.scope_analyzer, {"plain", "cell", "free"})
+    assert engine._value_policy([site], [{}]).names_at(0) == {"plain"}
 
 
 def test_by_value_checks_share_module_rebindings() -> None:

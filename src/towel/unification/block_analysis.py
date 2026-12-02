@@ -79,7 +79,7 @@ from .models import (
 )
 from .parameters import GENERATED_PARAMETER_PREFIX, parameter_names
 from .narrowing import caller_narrowing_leaves_with_block, may_establish_caller_narrowing
-from .scope_analyzer import ScopeAnalyzer
+from .scope_analyzer import FunctionSymbols, ScopeAnalyzer
 from .semantic_safety import (
     nested_bindings_escape,
     own_scope_locals,
@@ -1024,7 +1024,7 @@ class BlockAnalysis(EngineState):
         nodes: Sequence[ast.stmt],
         analyzer: ScopeAnalyzer,
         available: AbstractSet[str],
-    ) -> FrozenSet[str]:
+    ) -> FunctionSymbols:
         """Names bound at the call whose lookup can move across the helper's effects.
 
         A callee can write a cell of this function or resume the frame that owns
@@ -1033,20 +1033,25 @@ class BlockAnalysis(EngineState):
         """
         module = analyzer.analyzed_tree
         if not isinstance(module, ast.Module):
-            return frozenset()
+            return FunctionSymbols()
         site = expression_site(nodes)
         scope = site.compiler_scope if site is not None else None
         symbols = analyzer.function_symbols(scope or (function.name, function.lineno))
         owner = function_mangling_classes(module).get(function)
-        eligible = symbols.plain_locals
+        module_names: FrozenSet[str] = frozenset()
         if not self.strict:
-            module_names = symbols.globals & stable_module_names(module)
-            eligible |= module_names.difference(
+            module_names = (symbols.globals & stable_module_names(module)).difference(
                 mangled(name, owner) for name in comprehension_locals(nodes)
             )
-        if owner is None:
-            return eligible & available
-        return frozenset(name for name in available if mangled(name, owner) in eligible)
+
+        def available_spellings(names: FrozenSet[str]) -> FrozenSet[str]:
+            if owner is None:
+                return names & available
+            return frozenset(name for name in available if mangled(name, owner) in names)
+
+        return FunctionSymbols(
+            available_spellings(symbols.plain_locals), available_spellings(module_names)
+        )
 
     def _value_policy(
         self,
@@ -1067,7 +1072,11 @@ class BlockAnalysis(EngineState):
         # The helper of sites in one module stands in that module and reads
         # its names as they do.
         one_module = len({id(analyzer.analyzed_tree) for _, _, analyzer, _ in sites}) == 1
-        certain = frozenset.intersection(*by_value)
+        certain = (
+            frozenset.intersection(*(site.globals for site in by_value))
+            if by_value
+            else frozenset()
+        )
         if not one_module:
             # A shared helper retains only builtin spellings; other module
             # names may be absent from its host. Explicit parameterization
@@ -1076,9 +1085,9 @@ class BlockAnalysis(EngineState):
         return ValuePolicy(
             any_result=not self.strict,
             plain_values=not self.strict,
-            by_value_names=by_value,
+            by_value_names=tuple(site.plain_locals | site.globals for site in by_value),
             renames=tuple(renames),
-            certain_names=certain if not self.strict else frozenset(),
+            certain_names=certain,
         )
 
     def _own_scope_locals(

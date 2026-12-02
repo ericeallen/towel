@@ -18,15 +18,11 @@ rebinding) later guards consult.
 """
 
 import ast
-import dis
 import symtable
 import sys
-from types import CodeType
 from typing import Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Set, Tuple, Union
 from dataclasses import dataclass, field
 from .builtins import filter_builtins
-from .class_private import mangled, mangling_classes
-from .lexical_scopes import nested_scope_names
 from .models import FunctionNode
 from .statement_facts import (  # noqa: F401
     bindings_of,
@@ -511,64 +507,6 @@ def _function_symbols(source: str) -> Dict[Tuple[str, int], FunctionSymbols]:
     return symbols
 
 
-def _compiled_function_symbols(tree: Optional[ast.AST]) -> Dict[Tuple[str, int], FunctionSymbols]:
-    """Use the compiler's frame slots and global loads when only a module AST is available."""
-    if not isinstance(tree, ast.Module):
-        return {}
-    try:
-        pending = [compile(tree, "<towel-scopes>", "exec", dont_inherit=True)]
-    except (SyntaxError, TypeError, ValueError, RecursionError):
-        return {}
-    codes: Dict[Tuple[str, int], Optional[CodeType]] = {}
-    while pending:
-        code = pending.pop()
-        pending.extend(value for value in code.co_consts if isinstance(value, CodeType))
-        key = (code.co_name, code.co_firstlineno)
-        codes[key] = None if key in codes else code
-
-    symbols: Dict[Tuple[str, int], FunctionSymbols] = {}
-    for node, owner in mangling_classes(tree).items():
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            name = node.name
-            first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
-        elif isinstance(
-            node, (ast.Lambda, ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
-        ):
-            name = (
-                "<genexpr>"
-                if isinstance(node, ast.GeneratorExp)
-                else f"<{type(node).__name__.lower()}>"
-            )
-            first = node.lineno
-        else:
-            continue
-        frame = codes.get((name, first))
-        if frame is None:
-            continue
-        key = (name.strip("<>"), node.lineno)
-        if key in symbols:
-            symbols[key] = FunctionSymbols()
-            continue
-        # An inlined comprehension's targets can occupy fast slots even when the
-        # function reads the same spelling as a global. Only its own locals count.
-        owner_name = owner.name if owner is not None else None
-        scope = nested_scope_names(node)
-        local_names = frozenset(mangled(name, owner_name) for name in scope.local)
-        external = (
-            mangled(name, owner_name) for name in scope.declared_global | scope.declared_nonlocal
-        )
-        plain = local_names.intersection(frame.co_varnames).difference(
-            frame.co_cellvars, frame.co_freevars, external
-        )
-        globals_ = frozenset(
-            instruction.argval
-            for instruction in dis.get_instructions(frame)
-            if instruction.opname == "LOAD_GLOBAL" and isinstance(instruction.argval, str)
-        )
-        symbols[key] = FunctionSymbols(plain, globals_)
-    return symbols
-
-
 class ScopeAnalyzer(ScopeVisitor):
     """
     Analyze scopes and identifier bindings in an AST.
@@ -600,10 +538,16 @@ class ScopeAnalyzer(ScopeVisitor):
         # Every name any code of the analyzed tree binds, by any construct.
         self._bound_anywhere: FrozenSet[str] = frozenset()
 
-    def analyze(self, tree: ast.AST, *, source: Optional[str] = None) -> Scope:
-        """Analyze an AST and return the root scope."""
-        self._external_binding_hazards = None
+    def analyze_source(self, tree: ast.AST, source: str) -> Scope:
+        """Analyze this parsed source and make its compiler symbols available on demand."""
+        root = self.analyze(tree)
         self._source = source
+        return root
+
+    def analyze(self, tree: ast.AST) -> Scope:
+        """Resolve lexical bindings in an AST, including synthesized trees without source."""
+        self._external_binding_hazards = None
+        self._source = None
         self._symbols = None
         self.node_scopes.clear()
         self.identifier_bindings.clear()
@@ -626,11 +570,7 @@ class ScopeAnalyzer(ScopeVisitor):
     def function_symbols(self, key: Tuple[str, int]) -> FunctionSymbols:
         """The defining function's compiler evidence, shared by every block in this analysis."""
         if self._symbols is None:
-            self._symbols = (
-                _function_symbols(self._source)
-                if self._source is not None
-                else _compiled_function_symbols(self.analyzed_tree)
-            )
+            self._symbols = _function_symbols(self._source) if self._source is not None else {}
         return self._symbols.get(key, FunctionSymbols())
 
     @property

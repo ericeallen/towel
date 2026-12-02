@@ -2650,8 +2650,9 @@ even when those sets are empty. For example, moving `~1.5` before
 Each caller supplies one set of eligible names. In either mode its local
 names must be definitely bound and private to its frame. Relaxed mode also
 admits stable module functions, classes and imports that the caller resolves.
-The prefix uses the intersection of the site proofs, subject to helper
-placement. Strict mode permits no external reads in that prefix. Both modes
+The prefix can read a module name only when every site resolves it at
+module scope and the helper placement permits it. Strict mode permits no
+external reads in that prefix. Both modes
 keep the order of an argument and any visible store. A declaration inside
 a class uses its compiled spelling. If a function uses both the private and
 expanded spellings of a binding, extraction leaves the affected binding

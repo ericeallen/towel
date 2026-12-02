@@ -122,7 +122,7 @@ def analyze_scopes(mods: Sequence[RawModule]) -> List[ParsedModule]:
     analyzed: List[ParsedModule] = []
     for m in mods:
         analyzer = ScopeAnalyzer()
-        root_scope = analyzer.analyze(m.tree, source=m.source)
+        root_scope = analyzer.analyze_source(m.tree, m.source)
         analyzed.append(
             ParsedModule(
                 file_path=m.file_path,

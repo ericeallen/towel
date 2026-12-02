@@ -43,7 +43,7 @@ def second(local, shadowed): return stable, shadowed, local
 """
     module = ast.parse(source)
     analyzer = ScopeAnalyzer()
-    analyzer.analyze(module, source=source)
+    analyzer.analyze_source(module, source)
     available = {"stable", "shadowed", "local"}
     sites = [
         (function, function.body, analyzer, available)
@@ -59,14 +59,13 @@ def test_an_ast_without_its_source_supplies_no_compiler_evidence() -> None:
     source = "def read(value): return value\n"
     module = ast.parse(source)
     analyzer = ScopeAnalyzer()
-    analyzer.analyze(module, source=source)
+    analyzer.analyze_source(module, source)
     assert analyzer.function_symbols(("read", 1)).plain_locals == {"value"}
     analyzer.analyze(module)
     assert analyzer.function_symbols(("read", 1)) == FunctionSymbols()
 
 
-@pytest.mark.parametrize("with_source", [True, False], ids=["source", "tree"])
-def test_by_value_names_match_the_compiled_frames(with_source: bool) -> None:
+def test_by_value_names_match_the_compiled_frames() -> None:
     """Closures, generator and comprehension frames may capture any subset of x, y, z."""
     source = "def stable(): pass\nmodule_data = 1\ndef make():\n    outer = 4\n"
     for index, captures in enumerate(product(_CAPTURE, repeat=3)):
@@ -77,7 +76,7 @@ def test_by_value_names_match_the_compiled_frames(with_source: bool) -> None:
 
     module = ast.parse(source)
     analyzer = ScopeAnalyzer()
-    analyzer.analyze(module, source=source if with_source else None)
+    analyzer.analyze_source(module, source)
     functions = {
         node.name: node
         for node in ast.walk(module)
@@ -93,19 +92,16 @@ def test_by_value_names_match_the_compiled_frames(with_source: bool) -> None:
         if code.co_name in functions:
             measured.add(code.co_name)
             function = functions[code.co_name]
-            plain = available.intersection(code.co_varnames).difference(code.co_cellvars)
+            plain = frozenset(available.intersection(code.co_varnames).difference(code.co_cellvars))
             for engine in engines:
-                expected = plain if engine.strict else plain | {"stable"}
+                module_names = frozenset() if engine.strict else frozenset({"stable"})
                 actual = engine._by_value_names(function, function.body, analyzer, available)
-                assert actual == expected, code.co_name
+                assert actual == FunctionSymbols(plain, module_names), code.co_name
     assert measured == functions.keys()
     assert len(measured) == len(_CAPTURE) ** 3
 
 
-@pytest.mark.parametrize("with_source", [True, False], ids=["source", "tree"])
-def test_decorated_function_slots_for_a_comprehension_are_not_its_own_locals(
-    with_source: bool,
-) -> None:
+def test_decorated_function_slots_for_a_comprehension_are_not_its_own_locals() -> None:
     source = """\
 def stable(): pass
 data = 0
@@ -119,11 +115,11 @@ def measured(value):
     measured = module.body[-1]
     assert isinstance(measured, ast.FunctionDef)
     analyzer = ScopeAnalyzer()
-    analyzer.analyze(module, source=source if with_source else None)
+    analyzer.analyze_source(module, source)
     engine = UnificationRefactorEngine(strict=False)
     assert engine._by_value_names(
         measured, measured.body, analyzer, {"value", "data", "stable"}
-    ) == {"value", "stable"}
+    ) == FunctionSymbols(frozenset({"value"}), frozenset({"stable"}))
 
 
 @pytest.mark.parametrize("declaration", ["global", "nonlocal"])
@@ -146,5 +142,5 @@ def outer():
         if isinstance(node, ast.FunctionDef) and node.name == "measured"
     )
     analyzer = ScopeAnalyzer()
-    analyzer.analyze(module)
+    analyzer.analyze_source(module, source)
     assert analyzer.function_symbols(("measured", function.lineno)).plain_locals == {"self"}
