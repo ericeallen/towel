@@ -259,17 +259,16 @@ Each parameter is passed in the way that preserves the original evaluation:
   expression stood. This
   preserves evaluation order, count, and conditionality: an expression the
   original evaluated twice, or not at all on some path, is evaluated the same
-  number of times under the same conditions. As an optimization, a thunk the
-  helper would evaluate first, once, and unconditionally is passed eagerly
-  only when every caller also proves an immutable result. An eager parameter
+  number of times under the same conditions. In strict mode, a thunk the
+  helper would evaluate first, once, and unconditionally may be passed eagerly
+  when every caller also proves an immutable result. An eager parameter
   owns its value until the helper returns; retaining a factory result, attribute,
   subscript or unknown name can change temporary release and exception cleanup.
-  Those expressions stay deferred. "First" means that
-  every step before it can neither run code nor raise, by an allowlist over
-  the expression forms (`thunk_inlining.effect_free`): a name read is such a
-  step only for a helper parameter or a name the helper already bound, and
-  hashing an element that is not a constant, `*`, `**` and target unpacking
-  are effects.
+  Both modes check the steps before the thunk with
+  `thunk_inlining._PrefixNames.after`. The prefix may read a helper parameter
+  or a private local it has already bound. Relaxed mode also permits a module
+  name every site proves stable. Hashing a nonconstant element, `*`, `**`
+  and target unpacking can run user code and end the prefix.
   The complete eligible prefix is discovered independently of parameter
   discovery order. Before inlining, contiguous eligible thunk slots are ordered
   by that evaluation sequence within each positional signature segment. Other
